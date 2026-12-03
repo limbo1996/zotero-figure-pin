@@ -490,13 +490,31 @@
 
     column(page, x) {
       const mid = page.width / 2;
+      const fullW = page.contentX1 - page.contentX0;
+      const minLineW = Math.max(80, fullW * 0.3);
       let leftMax = -Infinity;
       let rightMin = Infinity;
+      let leftCount = 0;
+      let rightCount = 0;
+      let crossCount = 0;
       for (const l of page.lines) {
-        if (l.x1 <= mid + 8) leftMax = Math.max(leftMax, l.x1);
-        if (l.x0 >= mid - 8) rightMin = Math.min(rightMin, l.x0);
+        const lw = l.x1 - l.x0;
+        if (!isCaption(l.text) && l.x0 < mid - 40 && l.x1 > mid + 40 && lw >= fullW * 0.65) {
+          crossCount++;
+        }
+        if (lw < minLineW) continue;
+        if (l.x1 <= mid + 8) {
+          leftMax = Math.max(leftMax, l.x1);
+          leftCount++;
+        } else if (l.x0 >= mid - 8) {
+          rightMin = Math.min(rightMin, l.x0);
+          rightCount++;
+        }
       }
       if (
+        leftCount >= 3 &&
+        rightCount >= 3 &&
+        crossCount < leftCount + rightCount &&
         Number.isFinite(leftMax) &&
         Number.isFinite(rightMin) &&
         rightMin - leftMax > 12 &&
@@ -725,7 +743,10 @@
     }
 
     makeCaption(page, line) {
+      const kind = captionKind(line.text);
       const fs = line.fs;
+      const col = this.column(page, line.x0);
+      const spanRight = Math.max(line.x1 + 24, col.x1 + 8);
       const usedLines = [line];
       const parts = [line.text];
       let prev = line;
@@ -735,38 +756,51 @@
         .filter((l) => l !== line && l.y0 < line.y1 + 1 && Math.abs(l.x0 - line.x0) <= fs * 3)
         .sort((a, b) => b.y1 - a.y1);
 
+      const maxGap = kind === "table" ? Math.max(6, fs * 1.25) : Math.max(8, fs * 1.8);
       for (const l of sameCol) {
         if (l.y1 > prev.y0 + 1) continue; // must sit below the previous line
         if (isCaption(l.text)) break;
         const gap = prev.y0 - l.y1;
-        if (gap > Math.max(8, fs * 1.8)) break;
+        if (gap > maxGap) break;
         if (l.fs > fs * 1.3) break;
+        if (kind === "table") {
+          const hasSiblingCell = page.lines.some(
+            (o) =>
+              o !== l &&
+              Math.abs(o.base - l.base) <= 2.5 &&
+              o.x0 >= line.x0 - 12 &&
+              o.x0 <= spanRight
+          );
+          if (hasSiblingCell) break;
+        }
         parts.push(l.text);
         usedLines.push(l);
         prev = l;
         if (parts.length >= 10) break;
       }
 
-      // two-column caption: pick up the other column within the same block
-      const mid = page.width / 2;
-      const leftCol = line.x0 < mid;
-      const blockTop = line.y1 + 1;
-      const blockBottom = prev.y0 - 2;
-      const other = page.lines
-        .filter(
-          (l) =>
-            l !== line &&
-            (leftCol ? l.x0 >= mid - 10 : l.x1 <= mid + 10) &&
-            l.y0 >= blockBottom &&
-            l.y1 <= blockTop &&
-            !isCaption(l.text) &&
-            Math.abs(l.fs - fs) <= Math.max(1.2, fs * 0.3)
-        )
-        .sort((a, b) => b.y1 - a.y1);
-      for (const l of other) {
-        parts.push(l.text);
-        usedLines.push(l);
-        if (parts.length >= 18) break;
+      // two-column caption: pick up the other column within the same block (figures only)
+      if (kind !== "table") {
+        const mid = page.width / 2;
+        const leftCol = line.x0 < mid;
+        const blockTop = line.y1 + 1;
+        const blockBottom = prev.y0 - 2;
+        const other = page.lines
+          .filter(
+            (l) =>
+              l !== line &&
+              (leftCol ? l.x0 >= mid - 10 : l.x1 <= mid + 10) &&
+              l.y0 >= blockBottom &&
+              l.y1 <= blockTop &&
+              !isCaption(l.text) &&
+              Math.abs(l.fs - fs) <= Math.max(1.2, fs * 0.3)
+          )
+          .sort((a, b) => b.y1 - a.y1);
+        for (const l of other) {
+          parts.push(l.text);
+          usedLines.push(l);
+          if (parts.length >= 18) break;
+        }
       }
 
       const text = parts.join(" ").replace(/\s+/g, " ").trim();
@@ -774,7 +808,7 @@
       const title = m ? m[1] : text.slice(0, 240);
 
       return {
-        kind: captionKind(line.text),
+        kind,
         label: captionLabel(line.text),
         title,
         text,

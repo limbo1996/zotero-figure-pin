@@ -121,7 +121,7 @@
 
 ---
 
-### [ ] Task 10：优化表格（Table）标题续读边界与裁切方向
+### [x] Task 10：优化表格（Table）标题续读边界与裁切方向
 
 - **涉及文件**：`content/reader.js`（`isCaption`、`makeCaption`、`blockAround`）
 - **问题描述**：表格标题（`Table 1` / `表 1`）通常位于表格上方，`makeCaption()` 向下续读同栏文本时易将表头首列单元格拼入图注；同时表格区域需要优先向标题下方取界。

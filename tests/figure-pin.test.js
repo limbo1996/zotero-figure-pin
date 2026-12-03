@@ -916,6 +916,65 @@ test("Task 09: expands mid-page cross-column figures to full width while keeping
   assert.ok(singleBlock.x1 < 300, `single-column figure must stay in left column (got x1=${singleBlock.x1})`);
 });
 
+test("Task 10: Table caption stops before multi-column table header and crops full table body below caption", async () => {
+  const pdfDocument = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+        async getTextContent() {
+          return {
+            items: [
+              // Body text above table (y=660..732)
+              { str: "Body paragraph above table line 1 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 732] },
+              { str: "Body paragraph above table line 2 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 720] },
+              { str: "Body paragraph above table line 3 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 708] },
+              { str: "Body paragraph above table line 4 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 696] },
+              // Two-line Table 1 caption at base=630 and base=619 (tight gap, fs=9)
+              { str: "Table 1: Accuracy and efficiency comparison across backbones", width: 430, height: 9, transform: [9, 0, 0, 9, 72, 630] },
+              { str: "evaluated on validation split.", width: 180, height: 9, transform: [9, 0, 0, 9, 72, 619] },
+              // Table header row close below caption at base=605 (left cell aligns at x=74!)
+              { str: "Method", width: 45, height: 9, transform: [9, 0, 0, 9, 74, 605] },
+              { str: "Params (M)", width: 60, height: 9, transform: [9, 0, 0, 9, 230, 605] },
+              { str: "Top-1 (%)", width: 55, height: 9, transform: [9, 0, 0, 9, 420, 605] },
+              // Table data rows at base=590, 576, 562
+              { str: "ResNet-50", width: 55, height: 9, transform: [9, 0, 0, 9, 74, 590] },
+              { str: "25.6", width: 25, height: 9, transform: [9, 0, 0, 9, 240, 590] },
+              { str: "76.2", width: 25, height: 9, transform: [9, 0, 0, 9, 430, 590] },
+              { str: "ViT-B/16", width: 50, height: 9, transform: [9, 0, 0, 9, 74, 576] },
+              { str: "86.6", width: 25, height: 9, transform: [9, 0, 0, 9, 240, 576] },
+              { str: "81.8", width: 25, height: 9, transform: [9, 0, 0, 9, 430, 576] },
+              // Body text below table (y=460..510)
+              { str: "Body paragraph below table line 1 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 510] },
+              { str: "Body paragraph below table line 2 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 498] },
+              { str: "Body paragraph below table line 3 spanning full width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 486] },
+            ],
+          };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({ pdfDocument });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+  const page = await fp.analyze(0);
+  const bodyFs = await fp.bodyFont();
+
+  // Click inside the table body (y=580)
+  const tblBlock = fp.blockAround(page, { x: 250, y: 580 }, null, bodyFs);
+  assert.ok(tblBlock, "table block should be detected");
+  assert.ok(tblBlock.y1 > 610 && tblBlock.y1 < 619, `table crop top (${tblBlock.y1}) must include header row at base=605 (~612.2) but stop below caption (~617)`);
+  assert.ok(tblBlock.y0 > 516 && tblBlock.y0 < 562, `table crop bottom (${tblBlock.y0}) must include data rows down to base=562`);
+
+  const cap = await fp.findCaption(page, tblBlock);
+  assert.ok(cap, "table caption should be found");
+  assert.equal(cap.label, "Table 1");
+  assert.equal(cap.text.includes("Method"), false, "table caption must not swallow table header cells");
+  assert.equal(cap.text.includes("ResNet-50"), false, "table caption must not swallow table data cells");
+});
+
+
 
 
 
