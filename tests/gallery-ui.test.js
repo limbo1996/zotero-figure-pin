@@ -520,3 +520,240 @@ test("Task 15: single-concurrency LIFO render queue, IntersectionObserver wiring
   assert.equal(observerInstances[0].disconnected, true, "destroy() must disconnect IntersectionObserver");
   assert.equal(fp._renderQueue.length, 0, "destroy() must clear render queue");
 });
+
+test("Task 16: toggle() opens gallery by default, hides when open, and shows friendly empty state for 0 figures", async () => {
+  const pdfDocument = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+        async getTextContent() {
+          return {
+            items: [{ str: "Plain body text with no figure captions.", width: 300, height: 10, transform: [10, 0, 0, 10, 72, 700] }],
+          };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({ pdfDocument });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  await fp.toggle();
+  assert.ok(fp.panel && fp.panel.isConnected, "toggle() on closed panel must open panel");
+  assert.equal(fp.mode, "gallery", "toggle() must default to gallery mode");
+  const empty = fp.panel.querySelector(".fp-empty");
+  assert.ok(empty, "empty state element should be rendered when 0 figures found");
+  assert.ok(
+    empty.textContent.includes("未自动识别到标准图注（Fig. / Table）— 可直接在左侧点击任意图表手动钉住"),
+    "empty state must show friendly hint"
+  );
+
+  await fp.toggle();
+  assert.equal(fp.panel, null, "toggle() on open panel must hide panel");
+});
+
+test("Task 16: category filters, anchor chips, card jump, zoom, caption expand, and single-view round-trip with scrollTop restore", async () => {
+  const sampleItems = [
+    {
+      id: "0:500:Fig. 1",
+      figPageIndex: 0,
+      rect: { x0: 60, y0: 500, x1: 540, y1: 720 },
+      label: "Fig. 1",
+      kind: "figure",
+      category: "figure",
+      caption: {
+        label: "Fig. 1",
+        title: "Fig. 1. Overview of architecture.",
+        text: "Fig. 1. Overview of architecture. This extended description has many additional details about all sub-panels a-d.",
+        pageIndex: 0,
+      },
+    },
+    {
+      id: "1:400:Table 1",
+      figPageIndex: 1,
+      rect: { x0: 60, y0: 400, x1: 540, y1: 620 },
+      label: "Table 1",
+      kind: "table",
+      category: "table",
+      caption: {
+        label: "Table 1",
+        title: "Table 1. Benchmark results.",
+        text: "Table 1. Benchmark results.",
+        pageIndex: 1,
+      },
+    },
+    {
+      id: "4:300:Ext. Fig. 1",
+      figPageIndex: 4,
+      rect: { x0: 60, y0: 300, x1: 540, y1: 600 },
+      label: "Ext. Fig. 1",
+      kind: "figure",
+      category: "supp",
+      caption: {
+        label: "Ext. Fig. 1",
+        title: "Extended Data Fig. 1. Ablation curves.",
+        text: "Extended Data Fig. 1. Ablation curves.",
+        pageIndex: 4,
+      },
+    },
+  ];
+
+  let scannerCalled = 0;
+  const mockScanner = {
+    async scanAllFigures() {
+      scannerCalled++;
+      return sampleItems;
+    },
+    estimateBodyFont: () => 10,
+  };
+
+  const pdfDocument = { numPages: 5, async getPage() { return { getViewport: () => ({ width: 600, height: 800 }), getTextContent: async () => ({ items: [] }) }; } };
+  const rEnv = createReaderEnv({ pdfDocument, scanner: mockScanner });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+  fp.renderRegion = async (p) => `data:image/png;base64,PAGE_${p}`;
+
+  await fp.openGallery();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(scannerCalled, 1, "openGallery must delegate to window.__figurePinScanner.scanAllFigures");
+  assert.equal(fp.panel.querySelector(".fp-badge").textContent, "全部图表 (3)");
+
+  // Filter bar shown (>= 2 categories: figure, table, supp)
+  const filterBtns = fp.panel.querySelectorAll(".fp-filter-btn");
+  assert.equal(filterBtns.length, 4, "should show all, figure, table, supp filter buttons");
+  assert.equal(fp.panel.querySelector(".fp-filters").style.display, "flex");
+
+  // Click 'table' filter -> only Table 1 chip & card visible
+  const tableFilter = filterBtns.find((b) => b.dataset.filter === "table");
+  tableFilter.dispatchEvent({ type: "click" });
+  assert.equal(fp.activeFilter, "table");
+  const tableChips = fp.panel.querySelectorAll(".fp-chip");
+  assert.equal(tableChips.length, 1);
+  assert.equal(tableChips[0].textContent, "Table 1");
+  const allCards = fp.panel.querySelectorAll(".fp-card");
+  assert.equal(allCards[0].style.display, "none");
+  assert.equal(allCards[1].style.display, "");
+  assert.equal(allCards[2].style.display, "none");
+
+  // Switch back to 'all'
+  filterBtns.find((b) => b.dataset.filter === "all").dispatchEvent({ type: "click" });
+  assert.equal(fp.panel.querySelectorAll(".fp-chip").length, 3);
+
+  // Clicking chip scrolls card into view and highlights .fp-card-active
+  const chip2 = fp.panel.querySelectorAll(".fp-chip")[2];
+  chip2.dispatchEvent({ type: "click" });
+  assert.ok(allCards[2].scrollIntoViewCalls.length >= 1, "clicking chip must call scrollIntoView");
+  assert.ok(allCards[2].className.includes("fp-card-active"), "clicked chip's card must get .fp-card-active");
+
+  // Card jump button uses exact XYZ coordinates
+  const jumpBtn0 = allCards[0].querySelector(".fp-card-jump");
+  jumpBtn0.dispatchEvent({ type: "click" });
+  assert.equal(rEnv.pdfViewer.scrollPageIntoViewCalls.length, 1);
+  assert.equal(rEnv.pdfViewer.scrollPageIntoViewCalls[0].pageNumber, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(rEnv.pdfViewer.scrollPageIntoViewCalls[0].destArray)),
+    [null, { name: "XYZ" }, 60, 740, null]
+  );
+
+  // Unified zoom updates all .fp-card-img widths
+  fp.panel.querySelector(".fp-zoom-in").dispatchEvent({ type: "click" });
+  assert.equal(allCards[0].querySelector(".fp-card-img").style.width, "125%");
+
+  // Independent caption expand/collapse on card 0
+  const capText0 = allCards[0].querySelector(".fp-card-cap-text");
+  const expand0 = allCards[0].querySelector(".fp-expand");
+  assert.equal(capText0.textContent, sampleItems[0].caption.title);
+  assert.equal(expand0.textContent, "展开图注");
+  expand0.dispatchEvent({ type: "click" });
+  assert.equal(capText0.textContent, sampleItems[0].caption.text);
+  assert.equal(expand0.textContent, "收起图注");
+  expand0.dispatchEvent({ type: "click" });
+  assert.equal(capText0.textContent, sampleItems[0].caption.title);
+
+  // Click card image -> saves feed.scrollTop and enters single view
+  const feed = fp.panel.querySelector(".fp-feed");
+  feed.scrollTop = 420;
+  allCards[1].querySelector(".fp-card-img-wrap").dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.mode, "single", "clicking card image must enter single mode");
+  assert.equal(fp.panel.querySelector(".fp-badge").textContent, "Table 1");
+  assert.equal(fp.panel.querySelector(".fp-img").src, "data:image/png;base64,PAGE_1");
+
+  // Click '← 全部' -> returns to gallery and restores scrollTop
+  feed.scrollTop = 0;
+  fp.panel.querySelector(".fp-back").dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.mode, "gallery", "clicking ← 全部 must return to gallery");
+  assert.equal(feed.scrollTop, 420, "returning to gallery must restore .fp-feed.scrollTop");
+  assert.equal(fp.panel.querySelector(".fp-to-single").style.display, "", "单图 button must be visible when pinned exists");
+});
+
+test("Task 16: gallery-mode pin() syncs matching figures (auto-resetting filter) and falls back to single view for uncaptioned diagrams", async () => {
+  const sampleItems = [
+    {
+      id: "0:500:Fig. 1",
+      figPageIndex: 0,
+      rect: { x0: 60, y0: 500, x1: 540, y1: 720 },
+      label: "Fig. 1",
+      kind: "figure",
+      category: "figure",
+      caption: { label: "Fig. 1", title: "Fig. 1.", text: "Fig. 1.", pageIndex: 0 },
+    },
+    {
+      id: "1:400:Table 1",
+      figPageIndex: 1,
+      rect: { x0: 60, y0: 400, x1: 540, y1: 620 },
+      label: "Table 1",
+      kind: "table",
+      category: "table",
+      caption: { label: "Table 1", title: "Table 1.", text: "Table 1.", pageIndex: 1 },
+    },
+  ];
+
+  const mockScanner = {
+    scanAllFigures: async () => sampleItems,
+    estimateBodyFont: () => 10,
+  };
+  const pdfDocument = { numPages: 3, async getPage() { return { getViewport: () => ({ width: 600, height: 800 }), getTextContent: async () => ({ items: [] }) }; } };
+  const rEnv = createReaderEnv({ pdfDocument, scanner: mockScanner });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+  fp.renderRegion = async (p) => `data:image/png;base64,P_${p}`;
+
+  await fp.openGallery();
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Filter to 'table' so Fig. 1 is currently hidden
+  fp.setFilter("table");
+  assert.equal(fp.activeFilter, "table");
+
+  // 1) Pinning Fig. 1 while in gallery mode resets filter to 'all', highlights Fig. 1 card, and stays in gallery
+  await fp.pin(0, { x0: 60, y0: 500, x1: 540, y1: 720 }, { label: "Fig. 1", title: "Fig. 1.", text: "Fig. 1.", pageIndex: 0 });
+  assert.equal(fp.mode, "gallery", "matching pin in gallery mode must stay in gallery");
+  assert.equal(fp.activeFilter, "all", "matching hidden card must reset activeFilter to 'all'");
+  const card0 = fp.panel.querySelectorAll(".fp-card")[0];
+  assert.ok(card0.className.includes("fp-card-active"), "matched card must receive .fp-card-active");
+  assert.ok(card0.scrollIntoViewCalls.length >= 1, "matched card must be scrolled into view");
+
+  // 2) Pinning by overlapping rect without caption also matches Table 1
+  await fp.pin(1, { x0: 100, y0: 450, x1: 300, y1: 550 }, null);
+  assert.equal(fp.mode, "gallery", "overlapping rect match must stay in gallery");
+  const card1 = fp.panel.querySelectorAll(".fp-card")[1];
+  assert.ok(card1.className.includes("fp-card-active"), "rect-matched card must receive .fp-card-active");
+
+  // 3) Pinning an uncaptioned diagram on page 2 (unmatched) enters single view; ← 全部 returns to gallery
+  const feed = fp.panel.querySelector(".fp-feed");
+  feed.scrollTop = 260;
+  await fp.pin(2, { x0: 80, y0: 200, x1: 300, y1: 350 }, null);
+  assert.equal(fp.mode, "single", "unmatched diagram must switch to single mode");
+  assert.equal(fp.panel.querySelector(".fp-img").src, "data:image/png;base64,P_2");
+
+  feed.scrollTop = 0;
+  fp.panel.querySelector(".fp-back").dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fp.mode, "gallery");
+  assert.equal(feed.scrollTop, 260);
+});

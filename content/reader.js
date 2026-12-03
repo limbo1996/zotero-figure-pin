@@ -149,6 +149,7 @@
       this.mode = "single";
       this.galleryItems = [];
       this.activeFilter = "all";
+      this._hasScanned = false;
       this._galleryScrollTop = 0;
       this._scanSeq = 0;
       this._renderQueue = [];
@@ -1189,29 +1190,358 @@
       }
     }
 
+    _onCardEmpty(entry) {
+      if (!this.panel || !this.panel.isConnected) return;
+      this.renderGalleryNav();
+    }
+
     async openGallery() {
       this.maxPageCache = Math.max(this.maxPageCache, 60);
       this.maxRenderCache = Math.max(this.maxRenderCache, 24);
-      this.mode = "gallery";
+      this.ensurePanel();
+      this.applyLayout();
+      this.setMode("gallery");
+
       const seq = ++this._scanSeq;
       this.clearRenderQueue();
+
+      const feed = this.panel.querySelector(".fp-feed");
+      if (feed) {
+        feed.innerHTML = '<div class="fp-empty">正在扫描全篇图表…</div>';
+      }
+      const badge = this.panel.querySelector(".fp-badge");
+      if (badge) badge.textContent = "全部图表";
+
       const items = await this.scanAllFigures(seq);
       if (this._destroyed || seq !== this._scanSeq) return [];
-      this.galleryItems = items;
-      return items;
+      this.galleryItems = items || [];
+      this._hasScanned = true;
+      if (
+        this.activeFilter !== "all" &&
+        !this.galleryItems.some((it) => it.category === this.activeFilter)
+      ) {
+        this.activeFilter = "all";
+      }
+      this.renderGallery();
+      return this.galleryItems;
+    }
+
+    setMode(mode) {
+      this.mode = mode === "gallery" ? "gallery" : "single";
+      if (!this.panel || !this.panel.isConnected) return;
+      const isGallery = this.mode === "gallery";
+      const backBtn = this.panel.querySelector(".fp-back");
+      const pageEl = this.panel.querySelector(".fp-page");
+      const toSingleBtn = this.panel.querySelector(".fp-to-single");
+      const jumpBtn = this.panel.querySelector(".fp-jump");
+      const galleryView = this.panel.querySelector(".fp-gallery-view");
+      const canvasWrap = this.panel.querySelector(".fp-canvas-wrap");
+      const captionEl = this.panel.querySelector(".fp-caption");
+
+      if (backBtn) backBtn.style.display = isGallery ? "none" : "";
+      if (pageEl) pageEl.style.display = isGallery ? "none" : "";
+      if (toSingleBtn) toSingleBtn.style.display = isGallery && this.pinned ? "" : "none";
+      if (jumpBtn) jumpBtn.style.display = isGallery ? "none" : "";
+      if (galleryView) galleryView.style.display = isGallery ? "flex" : "none";
+      if (canvasWrap) canvasWrap.style.display = isGallery ? "none" : "";
+      if (captionEl) captionEl.style.display = isGallery ? "none" : "";
+
+      if (isGallery) {
+        const validCount = this.galleryItems.filter((it) => !it._empty).length;
+        const badge = this.panel.querySelector(".fp-badge");
+        if (badge) badge.textContent = "全部图表 (" + validCount + ")";
+      } else if (this.pinned) {
+        this.renderCaption(this.pinned.caption, this.pinned.pageIndex);
+      }
+    }
+
+    renderGalleryNav() {
+      if (!this.panel || !this.panel.isConnected) return;
+      const validItems = this.galleryItems.filter((it) => !it._empty);
+      if (this.mode === "gallery") {
+        const badge = this.panel.querySelector(".fp-badge");
+        if (badge) badge.textContent = "全部图表 (" + validItems.length + ")";
+      }
+
+      const counts = { figure: 0, table: 0, supp: 0 };
+      for (const it of validItems) {
+        const cat = it.category || "figure";
+        if (counts[cat] !== undefined) counts[cat]++;
+        else counts.figure++;
+      }
+      const presentCats = ["figure", "table", "supp"].filter((c) => counts[c] > 0);
+      const filtersEl = this.panel.querySelector(".fp-filters");
+      if (filtersEl) {
+        filtersEl.innerHTML = "";
+        if (presentCats.length >= 2) {
+          filtersEl.style.display = "flex";
+          const defs = [
+            { key: "all", label: "全部 (" + validItems.length + ")" },
+            { key: "figure", label: "图 (" + counts.figure + ")", count: counts.figure },
+            { key: "table", label: "表 (" + counts.table + ")", count: counts.table },
+            { key: "supp", label: "补充 (" + counts.supp + ")", count: counts.supp },
+          ];
+          for (const d of defs) {
+            if (d.key !== "all" && !d.count) continue;
+            const btn = this.doc.createElement("button");
+            btn.className =
+              "fp-filter-btn" + (this.activeFilter === d.key ? " fp-filter-active" : "");
+            btn.dataset.filter = d.key;
+            btn.textContent = d.label;
+            btn.addEventListener("click", () => this.setFilter(d.key));
+            filtersEl.append(btn);
+          }
+        } else {
+          filtersEl.style.display = "none";
+        }
+      }
+
+      const filtered =
+        this.activeFilter === "all"
+          ? validItems
+          : validItems.filter((it) => (it.category || "figure") === this.activeFilter);
+      const chipsEl = this.panel.querySelector(".fp-chips");
+      if (chipsEl) {
+        chipsEl.innerHTML = "";
+        if (!filtered.length) {
+          chipsEl.style.display = "none";
+        } else {
+          chipsEl.style.display = "flex";
+          for (const item of filtered) {
+            const chip = this.doc.createElement("button");
+            chip.className = "fp-chip";
+            chip.dataset.fpId = item.id;
+            chip.textContent = item.label || "Figure";
+            chip.addEventListener("click", () => this.highlightCard(item.id));
+            chipsEl.append(chip);
+          }
+        }
+      }
+    }
+
+    setFilter(cat) {
+      this.activeFilter = cat || "all";
+      if (!this.panel || !this.panel.isConnected) return;
+      this.renderGalleryNav();
+      for (const entry of this._cardEntries.values()) {
+        if (!entry || !entry.cardEl || !entry.item) continue;
+        if (entry.item._empty) {
+          entry.cardEl.style.display = "none";
+          continue;
+        }
+        const visible =
+          this.activeFilter === "all" || (entry.item.category || "figure") === this.activeFilter;
+        entry.cardEl.style.display = visible ? "" : "none";
+        if (visible && !entry.rendered && typeof window.IntersectionObserver !== "function") {
+          this.enqueueRender(entry);
+        }
+      }
+    }
+
+    highlightCard(id) {
+      if (!this.panel || !this.panel.isConnected) return;
+      const cards = this.panel.querySelectorAll(".fp-card");
+      for (const c of cards) {
+        c.className = (c.className || "").replace(/\bfp-card-active\b/g, "").replace(/\s+/g, " ").trim();
+      }
+      const entry = this._cardEntries.get(id);
+      if (entry && entry.cardEl) {
+        entry.cardEl.className = ((entry.cardEl.className || "") + " fp-card-active").trim();
+        if (typeof entry.cardEl.scrollIntoView === "function") {
+          entry.cardEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+    }
+
+    renderGallery() {
+      if (!this.panel || !this.panel.isConnected) return;
+      this.renderGalleryNav();
+      const feed = this.panel.querySelector(".fp-feed");
+      if (!feed) return;
+      feed.innerHTML = "";
+      this.clearRenderQueue();
+      this._cardEntries.clear();
+
+      const validItems = this.galleryItems.filter((it) => !it._empty);
+      if (!validItems.length) {
+        const empty = this.doc.createElement("div");
+        empty.className = "fp-empty";
+        empty.textContent = "未自动识别到标准图注（Fig. / Table）— 可直接在左侧点击任意图表手动钉住";
+        feed.append(empty);
+        return;
+      }
+
+      const entries = [];
+      const seq = this._scanSeq;
+      for (const item of validItems) {
+        const cardEl = this.doc.createElement("div");
+        cardEl.className = "fp-card";
+        cardEl.dataset.fpId = item.id;
+        cardEl.dataset.category = item.category || "figure";
+        const visible =
+          this.activeFilter === "all" || (item.category || "figure") === this.activeFilter;
+        if (!visible) cardEl.style.display = "none";
+
+        const head = this.doc.createElement("div");
+        head.className = "fp-card-head";
+        const labelEl = this.doc.createElement("span");
+        labelEl.className = "fp-card-label";
+        labelEl.textContent = item.label || "Figure";
+        const pageEl = this.doc.createElement("span");
+        pageEl.className = "fp-card-page";
+        pageEl.textContent = "p." + (item.figPageIndex + 1);
+        const spacer = this.doc.createElement("span");
+        spacer.className = "fp-spacer";
+        const jumpBtn = this.doc.createElement("button");
+        jumpBtn.className = "fp-btn fp-card-jump";
+        jumpBtn.title = "定位到原文";
+        jumpBtn.textContent = "⌖";
+        jumpBtn.addEventListener("click", () => this.jumpToTarget(item.figPageIndex, item.rect));
+        head.append(labelEl, pageEl, spacer, jumpBtn);
+
+        const imgWrap = this.doc.createElement("div");
+        imgWrap.className = "fp-card-img-wrap";
+        const placeholderEl = this.doc.createElement("div");
+        placeholderEl.className = "fp-card-placeholder";
+        placeholderEl.textContent = "正在加载…";
+        const imgEl = this.doc.createElement("img");
+        imgEl.className = "fp-card-img";
+        imgEl.style.display = "none";
+        imgEl.style.width = Math.round(this.zoom * 100) + "%";
+        imgWrap.append(placeholderEl, imgEl);
+
+        const capWrap = this.doc.createElement("div");
+        capWrap.className = "fp-card-cap";
+        const capTextEl = this.doc.createElement("div");
+        capTextEl.className = "fp-card-cap-text";
+        const full = (item.caption && item.caption.text) || "";
+        const title = (item.caption && item.caption.title) || full;
+        capTextEl.textContent = title;
+        capWrap.append(capTextEl);
+
+        const hasMore = full.length > title.length + 8;
+        if (hasMore) {
+          let expanded = false;
+          const expandBtn = this.doc.createElement("button");
+          expandBtn.className = "fp-expand";
+          expandBtn.textContent = "展开图注";
+          expandBtn.addEventListener("click", () => {
+            expanded = !expanded;
+            capTextEl.textContent = expanded ? full : title;
+            expandBtn.textContent = expanded ? "收起图注" : "展开图注";
+          });
+          capWrap.append(expandBtn);
+        }
+
+        cardEl.append(head, imgWrap, capWrap);
+        feed.append(cardEl);
+
+        const entry = {
+          scanSeq: seq,
+          rendered: false,
+          url: null,
+          item,
+          cardEl,
+          imgEl,
+          placeholderEl,
+        };
+        imgWrap.addEventListener("click", () => this.openSingleFromCard(entry));
+        entries.push(entry);
+      }
+
+      this.setupLazyRender(feed, entries);
+    }
+
+    async openSingleFromCard(entry) {
+      if (!entry || !entry.item) return;
+      const feed = this.panel && this.panel.querySelector(".fp-feed");
+      if (feed) {
+        this._galleryScrollTop = feed.scrollTop || 0;
+      }
+      const { figPageIndex, rect, caption } = entry.item;
+      this.pinned = { pageIndex: figPageIndex, rect, caption };
+      this.captionExpanded = false;
+      this.ensurePanel();
+      this.setMode("single");
+      this.applyLayout();
+      if (entry.url) {
+        this.setImage(entry.url);
+        this.renderCaption(caption, figPageIndex);
+        return;
+      }
+      this.setLoading();
+      const seq = ++this._pinSeq;
+      const url = await this.renderRegion(figPageIndex, rect);
+      if (seq !== this._pinSeq || this._destroyed || !url) return;
+      entry.url = url;
+      entry.rendered = true;
+      if (entry.imgEl) {
+        entry.imgEl.src = url;
+        entry.imgEl.style.display = "";
+      }
+      if (entry.placeholderEl) entry.placeholderEl.style.display = "none";
+      this.setImage(url);
+      this.renderCaption(caption, figPageIndex);
+    }
+
+    async returnToGallery() {
+      if (!this._hasScanned) {
+        return this.openGallery();
+      }
+      this.ensurePanel();
+      this.setMode("gallery");
+      this.applyLayout();
+      const feed = this.panel && this.panel.querySelector(".fp-feed");
+      if (feed) {
+        feed.scrollTop = this._galleryScrollTop || 0;
+      }
+    }
+
+    findMatchingGalleryItem(pageIndex, rect, caption) {
+      const capLabel = caption && caption.label ? caption.label : null;
+      for (const item of this.galleryItems) {
+        if (!item || item._empty) continue;
+        if (capLabel && ((item.caption && item.caption.label === capLabel) || item.label === capLabel)) {
+          return item;
+        }
+        if (
+          item.figPageIndex === pageIndex &&
+          rect &&
+          item.rect &&
+          overlapWidth(rect.x0, rect.x1, item.rect.x0, item.rect.x1) > 0 &&
+          overlapWidth(rect.y0, rect.y1, item.rect.y0, item.rect.y1) > 0
+        ) {
+          return item;
+        }
+      }
+      return null;
     }
 
     /* ---------------- pinning / panel ---------------- */
 
     async pin(pageIndex, rect, caption) {
+      // When panel is open in gallery mode, try syncing to matching card first
+      if (this.panel && this.panel.isConnected && this.mode === "gallery") {
+        const matched = this.findMatchingGalleryItem(pageIndex, rect, caption);
+        if (matched) {
+          if (this.activeFilter !== "all" && (matched.category || "figure") !== this.activeFilter) {
+            this.setFilter("all");
+          }
+          this.highlightCard(matched.id);
+          return;
+        }
+        const feed = this.panel.querySelector(".fp-feed");
+        if (feed) this._galleryScrollTop = feed.scrollTop || 0;
+      }
+
       const seq = ++this._pinSeq;
-      if (this.panel && this.panel.isConnected) {
+      if (this.panel && this.panel.isConnected && this.mode === "single") {
         this.setLoading();
       }
       const url = await this.renderRegion(pageIndex, rect);
       if (seq !== this._pinSeq) return;
       if (!url) {
-        if (this.panel && this.panel.isConnected && this.pinned) {
+        if (this.panel && this.panel.isConnected && this.mode === "single" && this.pinned) {
           this.renderCaption(this.pinned.caption, this.pinned.pageIndex);
         }
         return;
@@ -1219,6 +1549,7 @@
       this.pinned = { pageIndex, rect, caption };
       this.captionExpanded = false;
       this.ensurePanel();
+      this.setMode("single");
       this.setImage(url);
       this.renderCaption(caption, pageIndex);
       this.applyLayout();
@@ -1232,34 +1563,49 @@
       p.innerHTML = [
         '<div class="fp-resizer"></div>',
         '<div class="fp-header">',
+        '  <button class="fp-btn fp-back" title="返回全部图表">← 全部</button>',
         '  <span class="fp-badge">—</span>',
         '  <span class="fp-page"></span>',
+        '  <button class="fp-btn fp-to-single" title="回到单图视图">单图</button>',
         '  <span class="fp-spacer"></span>',
         '  <button class="fp-btn fp-zoom-out" title="缩小">−</button>',
         '  <button class="fp-btn fp-zoom-in" title="放大">+</button>',
         '  <button class="fp-btn fp-jump" title="定位到原文">⌖</button>',
         '  <button class="fp-btn fp-close" title="关闭">✕</button>',
         "</div>",
+        '<div class="fp-gallery-view"><div class="fp-filters"></div><div class="fp-chips"></div><div class="fp-feed"></div></div>',
         '<div class="fp-canvas-wrap"><img class="fp-img" alt="" /></div>',
         '<div class="fp-caption"><div class="fp-caption-text"></div><div class="fp-hint"></div></div>',
       ].join("");
       this.doc.body.append(p);
       this.panel = p;
 
+      p.querySelector(".fp-back").addEventListener("click", () => this.returnToGallery());
+      p.querySelector(".fp-to-single").addEventListener("click", () => {
+        if (!this.pinned) return;
+        const feed = p.querySelector(".fp-feed");
+        if (feed) this._galleryScrollTop = feed.scrollTop || 0;
+        this.setMode("single");
+      });
       p.querySelector(".fp-close").addEventListener("click", () => this.hide());
       p.querySelector(".fp-zoom-in").addEventListener("click", () => this.setZoom(this.zoom * 1.25));
       p.querySelector(".fp-zoom-out").addEventListener("click", () => this.setZoom(this.zoom / 1.25));
       p.querySelector(".fp-jump").addEventListener("click", () => this.jumpToPinned());
-      p.querySelector(".fp-canvas-wrap").addEventListener(
-        "wheel",
-        (e) => {
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            this.setZoom(this.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12));
-          }
-        },
-        { passive: false, signal: this._ac.signal }
-      );
+
+      const wheelZoom = (e) => {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          this.setZoom(this.zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12));
+        }
+      };
+      p.querySelector(".fp-canvas-wrap").addEventListener("wheel", wheelZoom, {
+        passive: false,
+        signal: this._ac.signal,
+      });
+      p.querySelector(".fp-feed").addEventListener("wheel", wheelZoom, {
+        passive: false,
+        signal: this._ac.signal,
+      });
 
       const resizer = p.querySelector(".fp-resizer");
       resizer.addEventListener("pointerdown", (e) => {
@@ -1280,6 +1626,8 @@
         win.addEventListener("pointermove", move, { capture: true, signal: this._ac.signal });
         win.addEventListener("pointerup", up, { capture: true, signal: this._ac.signal });
       });
+
+      this.setMode(this.mode || "single");
       return p;
     }
 
@@ -1313,9 +1661,15 @@
 
     setZoom(z) {
       this.zoom = Math.max(0.5, Math.min(4, z));
+      const pct = Math.round(this.zoom * 100) + "%";
       const img = this.panel && this.panel.querySelector(".fp-img");
       if (img) {
-        img.style.width = Math.round(this.zoom * 100) + "%";
+        img.style.width = pct;
+      }
+      if (this.panel && typeof this.panel.querySelectorAll === "function") {
+        for (const cimg of this.panel.querySelectorAll(".fp-card-img")) {
+          cimg.style.width = pct;
+        }
       }
     }
 
@@ -1333,7 +1687,7 @@
 
       textEl.textContent = this.captionExpanded ? full : title;
 
-      let toggle = this.panel.querySelector(".fp-expand");
+      let toggle = this.panel.querySelector(".fp-caption .fp-expand") || this.panel.querySelector(".fp-caption").querySelector(".fp-expand");
       if (!toggle) {
         toggle = this.doc.createElement("button");
         toggle.className = "fp-expand";
@@ -1354,9 +1708,7 @@
       }
     }
 
-    jumpToPinned() {
-      if (!this.pinned) return;
-      const { pageIndex, rect } = this.pinned;
+    jumpToTarget(pageIndex, rect) {
       try {
         const app = this.app(this.activeView());
         if (app && app.pdfViewer && typeof app.pdfViewer.scrollPageIntoView === "function" && rect) {
@@ -1376,21 +1728,26 @@
       }
     }
 
+    jumpToPinned() {
+      if (!this.pinned) return;
+      this.jumpToTarget(this.pinned.pageIndex, this.pinned.rect);
+    }
+
     showLast() {
       if (!this.pinned) return false;
       this.ensurePanel();
+      this.setMode("single");
       this.applyLayout();
       this.setZoom(this.zoom);
       return true;
     }
 
-    toggle() {
+    async toggle() {
       if (this.panel && this.panel.isConnected) {
         this.hide();
         return;
       }
-      if (this.showLast()) return;
-      this.toast("点击图中任意图（或图注），即可钉在右侧");
+      await this.openGallery();
     }
 
     hide() {
@@ -1486,6 +1843,34 @@
 .figurepin-panel .fp-btn{border:0;background:transparent;color:var(--fill-secondary,#555);width:24px;height:24px;
   border-radius:4px;cursor:pointer;font-size:14px;line-height:1;display:flex;align-items:center;justify-content:center;}
 .figurepin-panel .fp-btn:hover{background:var(--fill-quinary,rgba(0,0,0,.08));}
+.figurepin-panel .fp-back,.figurepin-panel .fp-to-single{width:auto;padding:0 6px;font-size:12px;gap:2px;}
+.figurepin-panel .fp-gallery-view{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;}
+.figurepin-panel .fp-filters{display:flex;align-items:center;gap:4px;padding:6px 8px;flex:none;
+  border-bottom:1px solid var(--material-panedivider,rgba(0,0,0,.08));flex-wrap:wrap;}
+.figurepin-panel .fp-filter-btn{border:1px solid var(--material-panedivider,rgba(0,0,0,.14));background:transparent;
+  color:var(--fill-secondary,#555);border-radius:12px;padding:2px 9px;font-size:11.5px;cursor:pointer;}
+.figurepin-panel .fp-filter-btn:hover{background:var(--fill-quinary,rgba(0,0,0,.06));}
+.figurepin-panel .fp-filter-btn.fp-filter-active{background:var(--accent-blue,#2563eb);color:#fff;border-color:transparent;}
+.figurepin-panel .fp-chips{display:flex;align-items:center;gap:5px;padding:6px 8px;flex:none;overflow-x:auto;
+  border-bottom:1px solid var(--material-panedivider,rgba(0,0,0,.08));white-space:nowrap;}
+.figurepin-panel .fp-chip{border:0;background:var(--fill-quinary,rgba(0,0,0,.06));color:var(--fill-primary,#222);
+  border-radius:10px;padding:2px 8px;font-size:11px;cursor:pointer;flex:none;}
+.figurepin-panel .fp-chip:hover{background:var(--accent-blue,#2563eb);color:#fff;}
+.figurepin-panel .fp-feed{flex:1;overflow:auto;padding:10px;background:var(--material-background,#f5f5f5);display:flex;flex-direction:column;gap:10px;}
+.figurepin-panel .fp-empty{padding:28px 16px;text-align:center;color:var(--fill-tertiary,#888);font-size:12.5px;line-height:1.6;}
+.figurepin-panel .fp-card{background:var(--material-background,#fff);border:1px solid var(--material-panedivider,rgba(0,0,0,.1));
+  border-radius:6px;overflow:hidden;transition:box-shadow .18s ease,border-color .18s ease;}
+.figurepin-panel .fp-card.fp-card-active{border-color:var(--accent-blue,#2563eb);box-shadow:0 0 0 2px rgba(37,99,235,.22);}
+.figurepin-panel .fp-card-head{display:flex;align-items:center;gap:6px;padding:6px 8px;font-size:12px;
+  border-bottom:1px solid var(--material-panedivider,rgba(0,0,0,.08));}
+.figurepin-panel .fp-card-label{font-weight:600;color:var(--fill-primary,#222);}
+.figurepin-panel .fp-card-page{color:var(--fill-tertiary,#888);font-size:11px;}
+.figurepin-panel .fp-card-img-wrap{overflow:auto;padding:8px;background:var(--material-background,#fafafa);cursor:zoom-in;}
+.figurepin-panel .fp-card-placeholder{min-height:90px;display:flex;align-items:center;justify-content:center;
+  color:var(--fill-tertiary,#999);font-size:11.5px;}
+.figurepin-panel .fp-card-img{display:block;margin:0 auto;max-width:none;height:auto;background:#fff;border-radius:3px;}
+.figurepin-panel .fp-card-cap{padding:8px 10px;font-size:12px;line-height:1.55;color:var(--fill-primary,#222);white-space:pre-wrap;
+  border-top:1px solid var(--material-panedivider,rgba(0,0,0,.08));}
 .figurepin-panel .fp-canvas-wrap{flex:1;overflow:auto;background:var(--material-background,#f5f5f5);padding:10px;}
 .figurepin-panel .fp-img{display:block;margin:0 auto;max-width:none;height:auto;background:#fff;border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.08);}
 .figurepin-panel .fp-caption{flex:none;max-height:38%;overflow:auto;padding:10px 12px;font-size:12.5px;line-height:1.6;
