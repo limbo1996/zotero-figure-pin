@@ -1,0 +1,1035 @@
+/* Figure Pin - reader side (runs inside the Zotero reader window) */
+"use strict";
+
+(function () {
+  const KEY = "__figurePin";
+  const CFG = window.__figurepin_config || {};
+  const LOG = [];
+
+  function log() {
+    try {
+      const msg = Array.prototype.map.call(arguments, String).join(" ");
+      LOG.push(new Date().toISOString().slice(11, 23) + " " + msg);
+      if (LOG.length > 400) {
+        LOG.shift();
+      }
+    } catch (e) {}
+  }
+
+  if (window[KEY]) {
+    try {
+      window[KEY].destroy();
+    } catch (e) {}
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* text helpers                                                        */
+  /* ------------------------------------------------------------------ */
+
+  const CAP_LATIN =
+    /^\s*(?:(?:extended|supplementary|suppl\.?|supporting|appendix)\s+)?(?:fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|box|algorithm)\s*[.．:：]?\s*(?:[0-9]{1,3}|[IVXLC]{1,6})(?:\s*[.\-]\s*[0-9]{1,3})?(?:\s*[a-zA-Z])?\s*(?:[.．:：|]\s*|\s*$)/i;
+
+  const CAP_CJK =
+    /^\s*(?:附|补充|扩展)?\s*(?:图|表)\s*[.．:：]?\s*(?:[0-9]{1,3}|[一二三四五六七八九十]{1,3})(?:\s*[.\-]\s*[0-9]{1,3})?(?:\s+|[.．:：、，,]|$)/;
+
+  function isCaption(text) {
+    if (!text || text.length < 2) return false;
+    return CAP_LATIN.test(text) || CAP_CJK.test(text);
+  }
+
+  function captionLabel(text) {
+    if (!text) return "";
+    let m = text.match(
+      /((?:extended|supplementary|suppl\.?|supporting|appendix)\s+)?(fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|box|algorithm)[\s.．:：]*((?:[0-9]{1,3}(?:\s*[.\-]\s*[0-9]{1,3})?)|[IVXLC]{1,6})(?:\s*([a-zA-Z]))?/i
+    );
+    if (m) {
+      let word = m[2].toLowerCase();
+      let name =
+        {
+          fig: "Fig.",
+          figure: "Fig.",
+          figs: "Fig.",
+          figures: "Fig.",
+          tab: "Table",
+          table: "Table",
+          tabs: "Table",
+          tables: "Table",
+        }[word] || m[2];
+      return name + " " + m[3].replace(/\s+/g, "") + (m[4] ? m[4] : "");
+    }
+    m = text.match(/((?:附|补充|扩展)?\s*(?:图|表))\s*[.．:：]?\s*([0-9一二三四五六七八九十]{1,3})/);
+    if (m) return m[1].replace(/\s+/g, "") + " " + m[2];
+    return text.slice(0, 12);
+  }
+
+  function overlapWidth(a0, a1, b0, b1) {
+    return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* FigurePin                                                           */
+  /* ------------------------------------------------------------------ */
+
+  class FigurePin {
+    constructor() {
+      this.reader = window._reader || null;
+      this.doc = window.document;
+      this.pageCache = new Map();
+      this.renderCache = new Map();
+      this.boundDocs = new WeakSet();
+      this.pinned = null;
+      this.panel = null;
+      this.panelWidth = 0;
+      this.zoom = 1;
+      this.errors = [];
+      this.devCrop = null;
+      this.devStatus = null;
+      this._instrumentTimer = null;
+      this._pointer = null;
+      this._destroyed = false;
+    }
+
+    async init() {
+      log("init; reader=" + !!this.reader);
+      this.injectStyle();
+      this.bindGlobalKeys();
+      const t0 = Date.now();
+      while (!window._reader && Date.now() - t0 < 5000) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      this.reader = window._reader || this.reader;
+      try {
+        if (this.reader && this.reader.initializedPromise) {
+          await Promise.race([
+            this.reader.initializedPromise,
+            new Promise((r) => setTimeout(r, 2500)),
+          ]);
+        }
+      } catch (e) {
+        this.errors.push("reader init: " + e);
+      }
+      log("reader initialized; views=" + this.views().length);
+      setTimeout(() => this.bodyFont().catch(() => {}), 1500);
+      this._instrumentTimer = setInterval(() => this.instrument(), 1200);
+      this.instrument();
+      if (CFG.dev) {
+        setTimeout(() => this.devAutoTest(), 2500);
+      }
+    }
+
+    views() {
+      try {
+        return (this.reader && this.reader._views) || [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    activeView() {
+      const views = this.views();
+      return views[views.length - 1] || null;
+    }
+
+    app(view) {
+      try {
+        const win = view && view._iframeWindow;
+        if (!win) return null;
+        return win.PDFViewerApplication || null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    pdfDocument() {
+      for (const view of this.views()) {
+        const app = this.app(view);
+        if (app && app.pdfDocument) return app.pdfDocument;
+      }
+      return null;
+    }
+
+    /* ---------------- view instrumentation ---------------- */
+
+    instrument() {
+      if (this._destroyed) return;
+      for (const view of this.views()) {
+        const win = view && view._iframeWindow;
+        if (!win) continue;
+        try {
+          const viewDoc = win.document;
+          if (!viewDoc) continue;
+          if (this.boundDocs.has(viewDoc)) continue;
+          this.boundDocs.add(viewDoc);
+          viewDoc.addEventListener("pointerdown", (e) => this.onPointerDown(e), true);
+          viewDoc.addEventListener("pointermove", (e) => this.onPointerMove(e), true);
+          viewDoc.addEventListener("click", (e) => this.onClick(view, e), true);
+          log("instrumented doc " + (view.type || "?"));
+        } catch (e) {
+          this.errors.push("instrument: " + e);
+        }
+      }
+    }
+
+    onPointerDown(e) {
+      this._pointer = { x: e.clientX, y: e.clientY, moved: false };
+    }
+
+    onPointerMove(e) {
+      if (!this._pointer) return;
+      if (Math.abs(e.clientX - this._pointer.x) > 5 || Math.abs(e.clientY - this._pointer.y) > 5) {
+        this._pointer.moved = true;
+      }
+    }
+
+    async onClick(view, e) {
+      try {
+        if (e.button !== 0 || e.defaultPrevented) return;
+        if (this._pointer && this._pointer.moved) return;
+        if (!this.pdfDocument()) return;
+
+        const target = e.target;
+        if (!target || !target.closest) {
+          log("click bail: no target");
+          return;
+        }
+        const pageEl = target.closest(".page");
+        if (!pageEl) {
+          log("click bail: no page (target=" + (target.className || target.tagName) + ")");
+          return;
+        }
+
+        const app = this.app(view);
+        if (!app || !app.pdfViewer) return;
+        const pageIndex = Number(pageEl.dataset.pageNumber) - 1;
+        if (!(pageIndex >= 0)) return;
+
+        const isTextClick = !!(target.closest && target.closest(".textLayer"));
+        const page = await this.analyze(pageIndex);
+        if (!page) return;
+
+        // map click to PDF user space
+        let point = null;
+        let rect = null;
+        try {
+          const canvas = pageEl.querySelector(".canvasWrapper canvas") || pageEl.querySelector("canvas");
+          if (canvas) {
+            rect = canvas.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              const sx = page.width / rect.width;
+              const sy = page.height / rect.height;
+              point = {
+                x: (e.clientX - rect.left) * sx,
+                y: page.height - (e.clientY - rect.top) * sy,
+              };
+            }
+          }
+        } catch (err) {
+          this.errors.push("map click: " + err);
+        }
+        if (!point) {
+          log("click bail: no point");
+          return;
+        }
+
+        if (
+          point.x < page.contentX0 - 8 ||
+          point.x > page.contentX1 + 8 ||
+          point.y < page.height * 0.04 ||
+          point.y > page.height * 0.96
+        ) {
+          log(
+            "click bail: margin raw=" +
+              Math.round(e.clientX) +
+              "," +
+              Math.round(e.clientY) +
+              " rect=" +
+              Math.round(rect ? rect.left : -1) +
+              "," +
+              Math.round(rect ? rect.top : -1) +
+              "," +
+              Math.round(rect ? rect.width : -1) +
+              "," +
+              Math.round(rect ? rect.height : -1) +
+              " x=" +
+              Math.round(point.x) +
+              Math.round(point.x) +
+              " y=" +
+              Math.round(point.y) +
+              " content=" +
+              Math.round(page.contentX0) +
+              "-" +
+              Math.round(page.contentX1) +
+              " h=" +
+              Math.round(page.height)
+          );
+          return;
+        }
+        log("click page=" + pageIndex + " at " + Math.round(point.x) + "," + Math.round(point.y));
+        const line = page.lines.find(
+          (l) => l.y0 <= point.y && point.y <= l.y1 && l.x0 <= point.x && point.x <= l.x1
+        );
+
+        const bodyFs = await this.bodyFont();
+        if (isTextClick && line && this.bodyLike(page, line, this.column(page, point.x), bodyFs)) {
+          return; // normal body-text click: leave selection alone
+        }
+
+        const block = this.blockAround(page, point, line, bodyFs);
+        if (!block) {
+          log("click bail: no block");
+          return;
+        }
+
+        const cap = await this.findCaption(page, block);
+        log(
+          `pin page=${pageIndex} rect=${block.x0.toFixed(0)},${block.y0.toFixed(0)},${block.x1.toFixed(
+            0
+          )},${block.y1.toFixed(0)} caption=${cap ? cap.label : "none"}`
+        );
+        await this.pin(pageIndex, block, cap);
+      } catch (err) {
+        this.errors.push("click: " + (err && err.stack ? err.stack : err));
+        log("click error " + err);
+      }
+    }
+
+    /* ---------------- page analysis ---------------- */
+
+    async analyze(pageIndex) {
+      if (this.pageCache.has(pageIndex)) return this.pageCache.get(pageIndex);
+      const doc = this.pdfDocument();
+      if (!doc) return null;
+      const page = await doc.getPage(pageIndex + 1);
+      const vp = page.getViewport({ scale: 1 });
+      const tc = await page.getTextContent();
+      const items = [];
+      for (const it of tc.items) {
+        if (!it.str || !it.str.trim() || !it.width) continue;
+        const t = it.transform;
+        if (!t || t.length < 6) continue;
+        const fs = Math.hypot(t[0], t[1]) || it.height || 10;
+        const x0 = t[4];
+        const base = t[5];
+        items.push({
+          str: it.str,
+          x0,
+          x1: x0 + it.width,
+          y0: base - fs * 0.22,
+          y1: base + fs * 0.8,
+          base,
+          fs,
+        });
+      }
+      items.sort((a, b) => b.base - a.base || a.x0 - b.x0);
+      const lines = [];
+      for (const it of items) {
+        const last = lines[lines.length - 1];
+        if (last && Math.abs(last.base - it.base) <= Math.max(1.5, Math.min(last.fs, it.fs) * 0.45)) {
+          last.items.push(it);
+          last.fs = Math.max(last.fs, it.fs);
+        } else {
+          lines.push({ base: it.base, fs: it.fs, items: [it] });
+        }
+      }
+      const outLines = [];
+      const pushRun = (run, base, fs) => {
+        if (!run.length) return;
+        const its = run.sort((a, b) => a.x0 - b.x0);
+        let text = "";
+        let prev = null;
+        for (const it of its) {
+          if (prev) {
+            const gap = it.x0 - prev.x1;
+            if (gap > it.fs * 0.28 && !/\s$/.test(text) && !/^\s/.test(it.str)) text += " ";
+          }
+          text += it.str;
+          prev = it;
+        }
+        text = text.replace(/\s+/g, " ").trim();
+        if (!text) return;
+        outLines.push({
+          text,
+          x0: Math.min.apply(null, its.map((i) => i.x0)),
+          x1: Math.max.apply(null, its.map((i) => i.x1)),
+          y0: Math.min.apply(null, its.map((i) => i.y0)),
+          y1: Math.max.apply(null, its.map((i) => i.y1)),
+          base,
+          fs,
+        });
+      };
+      for (const l of lines) {
+        const its = l.items.sort((a, b) => a.x0 - b.x0);
+        // Split a baseline into separate lines across column gaps
+        let run = [];
+        for (const it of its) {
+          const prev = run[run.length - 1];
+          if (prev && it.x0 - prev.x1 > Math.max(28, it.fs * 2.4)) {
+            pushRun(run, l.base, l.fs);
+            run = [];
+          }
+          run.push(it);
+        }
+        pushRun(run, l.base, l.fs);
+      }
+      outLines.sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
+      const xs0 = Math.min.apply(null, outLines.map((l) => l.x0).concat([vp.width]));
+      const xs1 = Math.max.apply(null, outLines.map((l) => l.x1).concat([0]));
+      const ys0 = Math.min.apply(null, outLines.map((l) => l.y0).concat([0]));
+      const ys1 = Math.max.apply(null, outLines.map((l) => l.y1).concat([vp.height]));
+      const data = {
+        pageIndex,
+        width: vp.width,
+        height: vp.height,
+        lines: outLines,
+        contentX0: xs0,
+        contentX1: xs1,
+        contentY0: ys0,
+        contentY1: ys1,
+      };
+      this.pageCache.set(pageIndex, data);
+      return data;
+    }
+
+    async bodyFont() {
+      if (this._bodyFs) return this._bodyFs;
+      if (this._bodyFsPromise) return this._bodyFsPromise;
+      this._bodyFsPromise = (async () => {
+        try {
+          const doc = this.pdfDocument();
+          const n = Math.min(doc.numPages, 6);
+          const datas = await Promise.all(
+            Array.from({ length: n }, (_, i) => this.analyze(i).catch(() => null))
+          );
+          const counts = new Map();
+          for (const p of datas) {
+            if (!p) continue;
+            const w = p.contentX1 - p.contentX0;
+            for (const l of p.lines) {
+              if (l.x1 - l.x0 < w * 0.6) continue;
+              if (l.fs < 6.5) continue;
+              const k = Math.round(l.fs * 2) / 2;
+              counts.set(k, (counts.get(k) || 0) + 1);
+            }
+          }
+          let best = 0;
+          let bestN = 0;
+          for (const [k, v] of counts) {
+            if (v > bestN) {
+              bestN = v;
+              best = k;
+            }
+          }
+          this._bodyFs = best || 9;
+        } catch (e) {
+          this._bodyFs = 9;
+        }
+        log("body font = " + this._bodyFs);
+        return this._bodyFs;
+      })();
+      return this._bodyFsPromise;
+    }
+
+    column(page, x) {
+      const mid = page.width / 2;
+      let leftMax = -Infinity;
+      let rightMin = Infinity;
+      for (const l of page.lines) {
+        if (l.x1 <= mid + 8) leftMax = Math.max(leftMax, l.x1);
+        if (l.x0 >= mid - 8) rightMin = Math.min(rightMin, l.x0);
+      }
+      if (
+        Number.isFinite(leftMax) &&
+        Number.isFinite(rightMin) &&
+        rightMin - leftMax > 12 &&
+        leftMax > page.contentX0 + 30 &&
+        rightMin < page.contentX1 - 30
+      ) {
+        return x <= (leftMax + rightMin) / 2
+          ? { x0: page.contentX0, x1: leftMax }
+          : { x0: rightMin, x1: page.contentX1 };
+      }
+      return { x0: page.contentX0, x1: page.contentX1 };
+    }
+
+    bodyLike(page, l, col, bodyFs) {
+      const colW = col.x1 - col.x0;
+      const w = l.x1 - l.x0;
+      if (w < colW * 0.5) return false;
+      if (Math.abs(l.fs - bodyFs) > Math.max(0.9, bodyFs * 0.16)) return false;
+      const leftAligned = Math.abs(l.x0 - col.x0) <= 14;
+      const rightFull = Math.abs(l.x1 - col.x1) <= 14;
+      if (!leftAligned) return false;
+      if (!rightFull && w < colW * 0.8) return false;
+      return true;
+    }
+
+    isBodyText(page, l, col, bodyFs) {
+      return this.bodyLike(page, l, col, bodyFs);
+    }
+
+    blockAround(page, point, line, bodyFs) {
+      const col = this.column(page, point.x);
+      const colW = col.x1 - col.x0;
+
+      // --- figure-dominant page: capture the whole figure, ignore columns ---
+      const bodyInCol = page.lines.filter(
+        (l) =>
+          l.x1 - l.x0 >= colW * 0.5 &&
+          Math.abs(l.fs - bodyFs) <= Math.max(0.9, bodyFs * 0.16) &&
+          overlapWidth(l.x0, l.x1, col.x0, col.x1) >= (l.x1 - l.x0) * 0.5
+      );
+      if (bodyInCol.length < 6) {
+        let top = page.height * 0.96;
+        let bottom = page.height * 0.04;
+        const caps = page.lines.filter((l) => isCaption(l.text));
+        if (caps.length) {
+          // caption closest to the bottom of the page
+          let cap = caps[0];
+          for (const c of caps) if (c.y0 < cap.y0) cap = c;
+          if (cap.y1 <= point.y) bottom = cap.y1 + 4;
+          else if (cap.y0 >= point.y) top = cap.y0 - 4;
+        }
+        const x0 = Math.max(0, page.contentX0 - 2);
+        const x1 = Math.min(page.width, page.contentX1 + 2);
+        if (top - bottom < 60) return null;
+        return { x0, y0: bottom, x1, y1: top };
+      }
+
+      // --- normal page: use body-text boundaries, per column ---
+      const cands = page.lines.filter(
+        (l) =>
+          l !== line &&
+          overlapWidth(l.x0, l.x1, col.x0, col.x1) >= (l.x1 - l.x0) * 0.5 &&
+          this.bodyLike(page, l, col, bodyFs)
+      );
+      const body = cands.filter((l) =>
+        cands.some((o) => o !== l && Math.abs(o.y0 - l.y0) < Math.max(l.fs, o.fs) * 2.2)
+      );
+      const above = body.filter((l) => l.y0 >= point.y);
+      const below = body.filter((l) => l.y1 <= point.y);
+
+      let top = Math.min(page.contentY1, page.height * 0.94);
+      let bottom = Math.max(page.contentY0, page.height * 0.04);
+      if (above.length) top = Math.min.apply(null, above.map((l) => l.y0)) - 1;
+      if (below.length) bottom = Math.max.apply(null, below.map((l) => l.y1)) + 1;
+
+      // If the figure sits at the top/bottom edge of the page, it may span
+      // the full text width even on a two-column page.
+      const atEdge = above.length === 0 || below.length === 0;
+      const x0 = Math.max((atEdge ? page.contentX0 : col.x0) - 4, 0);
+      const x1 = Math.min((atEdge ? page.contentX1 : col.x1) + 4, page.width);
+      if (top - bottom < 26) return null;
+      if (x1 - x0 < 40) return null;
+      return { x0, y0: bottom, x1, y1: top };
+    }
+
+    nearestCaption(page, block) {
+      const caps = page.lines.filter((l) => isCaption(l.text));
+      let best = null;
+      let bestD = Infinity;
+      for (const c of caps) {
+        const d = c.y1 < block.y0 ? block.y0 - c.y1 : c.y0 > block.y1 ? c.y0 - block.y1 : 0;
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+      if (best && bestD <= 160) return this.makeCaption(page, best);
+      return null;
+    }
+
+    async findCaption(page, block) {
+      const same = this.nearestCaption(page, block);
+      if (same) return same;
+      const doc = this.pdfDocument();
+      for (const idx of [page.pageIndex - 1, page.pageIndex + 1]) {
+        if (idx < 0 || idx >= doc.numPages) continue;
+        let p;
+        try {
+          p = await this.analyze(idx);
+        } catch (e) {
+          continue;
+        }
+        const caps = p.lines.filter((l) => isCaption(l.text));
+        if (!caps.length) continue;
+        const edge = idx < page.pageIndex ? caps[caps.length - 1] : caps[0];
+        const nearEdge =
+          idx < page.pageIndex ? edge.y0 < p.height * 0.45 : edge.y1 > p.height * 0.55;
+        if (!nearEdge) continue;
+        log("caption from adjacent page " + (idx + 1));
+        return this.makeCaption(p, edge);
+      }
+      return null;
+    }
+
+    makeCaption(page, line) {
+      const fs = line.fs;
+      const parts = [line.text];
+      let prev = line;
+
+      // continue down the same column
+      const sameCol = page.lines
+        .filter((l) => l !== line && l.y0 < line.y1 + 1 && Math.abs(l.x0 - line.x0) <= fs * 3)
+        .sort((a, b) => b.y1 - a.y1);
+
+      for (const l of sameCol) {
+        if (l.y1 > prev.y0 + 1) continue; // must sit below the previous line
+        if (isCaption(l.text)) break;
+        const gap = prev.y0 - l.y1;
+        if (gap > Math.max(8, fs * 1.8)) break;
+        if (l.fs > fs * 1.3) break;
+        parts.push(l.text);
+        prev = l;
+        if (parts.length >= 10) break;
+      }
+
+      // two-column caption: pick up the other column within the same block
+      const mid = page.width / 2;
+      const leftCol = line.x0 < mid;
+      const blockTop = line.y1 + 1;
+      const blockBottom = prev.y0 - 2;
+      const other = page.lines
+        .filter(
+          (l) =>
+            l !== line &&
+            (leftCol ? l.x0 >= mid - 10 : l.x1 <= mid + 10) &&
+            l.y0 >= blockBottom &&
+            l.y1 <= blockTop &&
+            !isCaption(l.text) &&
+            Math.abs(l.fs - fs) <= Math.max(1.2, fs * 0.3)
+        )
+        .sort((a, b) => b.y1 - a.y1);
+      for (const l of other) {
+        parts.push(l.text);
+        if (parts.length >= 18) break;
+      }
+
+      const text = parts.join(" ").replace(/\s+/g, " ").trim();
+      const m = text.match(/^([\s\S]{8,420}?[.。](?=\s|$))/);
+      const title = m ? m[1] : text.slice(0, 240);
+
+      return {
+        label: captionLabel(line.text),
+        title,
+        text,
+        pageIndex: page.pageIndex,
+        x0: line.x0,
+        x1: line.x1,
+        y0: line.y0,
+        y1: line.y1,
+      };
+    }
+
+    /* ---------------- rendering ---------------- */
+
+    async renderRegion(pageIndex, rect) {
+      const key = [pageIndex, rect.x0, rect.y0, rect.x1, rect.y1]
+        .map((v) => Math.round(v * 10) / 10)
+        .join(":");
+      if (this.renderCache.has(key)) return this.renderCache.get(key);
+
+      const doc = this.pdfDocument();
+      const page = await doc.getPage(pageIndex + 1);
+      // Render in the PDF viewer's own document so embedded fonts resolve correctly
+      let targetDoc = this.doc;
+      for (const view of this.views()) {
+        const app = this.app(view);
+        if (app && app.pdfDocument === doc && view._iframeWindow && view._iframeWindow.document) {
+          targetDoc = view._iframeWindow.document;
+          break;
+        }
+      }
+      const rw = rect.x1 - rect.x0;
+      const rh = rect.y1 - rect.y0;
+      let scale = Math.min(3, Math.max(1.6, 1500 / Math.max(1, rw)));
+      const area = (page.getViewport({ scale: 1 }).width * scale) * (page.getViewport({ scale: 1 }).height * scale);
+      if (area > 26e6) scale = Math.max(1.2, Math.sqrt((26e6) / (area / (scale * scale))));
+
+      const vp = page.getViewport({ scale });
+      const canvas = targetDoc.createElement("canvas");
+      canvas.width = Math.max(1, Math.ceil(vp.width));
+      canvas.height = Math.max(1, Math.ceil(vp.height));
+      const ctx = canvas.getContext("2d", { alpha: false });
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      const [ax, ay] = vp.convertToViewportPoint(rect.x0, rect.y1);
+      const [bx, by] = vp.convertToViewportPoint(rect.x1, rect.y0);
+      const sx = Math.max(0, Math.min(ax, bx));
+      const sy = Math.max(0, Math.min(ay, by));
+      const sw = Math.min(canvas.width - sx, Math.abs(bx - ax));
+      const sh = Math.min(canvas.height - sy, Math.abs(by - ay));
+
+      const crop = targetDoc.createElement("canvas");
+      crop.width = Math.max(1, Math.floor(sw));
+      crop.height = Math.max(1, Math.floor(sh));
+      const cctx = crop.getContext("2d", { alpha: false });
+      cctx.fillStyle = "#ffffff";
+      cctx.fillRect(0, 0, crop.width, crop.height);
+      cctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, crop.width, crop.height);
+
+      // trim near-white margins
+      let trimmed = crop;
+      try {
+        const img = cctx.getImageData(0, 0, crop.width, crop.height);
+        const d = img.data;
+        const W = crop.width;
+        const H = crop.height;
+        let minX = W;
+        let minY = H;
+        let maxX = -1;
+        let maxY = -1;
+        for (let y = 0; y < H; y += 1) {
+          for (let x = 0; x < W; x += 1) {
+            const i = (y * W + x) * 4;
+            if (d[i] < 246 || d[i + 1] < 246 || d[i + 2] < 246) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxX > minX && maxY > minY) {
+          const pad = 6;
+          const tx = Math.max(0, minX - pad);
+          const ty = Math.max(0, minY - pad);
+          const tw = Math.min(W - tx, maxX - minX + 1 + pad * 2);
+          const th = Math.min(H - ty, maxY - minY + 1 + pad * 2);
+          const t2 = targetDoc.createElement("canvas");
+          t2.width = tw;
+          t2.height = th;
+          const c2 = t2.getContext("2d", { alpha: false });
+          c2.fillStyle = "#ffffff";
+          c2.fillRect(0, 0, tw, th);
+          c2.drawImage(crop, tx, ty, tw, th, 0, 0, tw, th);
+          trimmed = t2;
+        }
+      } catch (e) {
+        log("trim failed " + e);
+      }
+
+      const url = trimmed.toDataURL("image/png");
+      this.renderCache.set(key, url);
+      return url;
+    }
+
+    /* ---------------- pinning / panel ---------------- */
+
+    async pin(pageIndex, rect, caption) {
+      this.pinned = { pageIndex, rect, caption };
+      this.captionExpanded = false;
+      this.devCrop = null;
+      this.ensurePanel();
+      this.setLoading();
+      const url = await this.renderRegion(pageIndex, rect);
+      if (!this.pinned || this.pinned.pageIndex !== pageIndex) return;
+      this.devCrop = url;
+      this.setImage(url);
+      this.renderCaption(caption, pageIndex);
+      this.applyLayout();
+    }
+
+    ensurePanel() {
+      if (this.panel && this.panel.isConnected) return this.panel;
+      const p = this.doc.createElement("div");
+      p.id = "figurepin-panel";
+      p.className = "figurepin-panel";
+      p.innerHTML = [
+        '<div class="fp-resizer"></div>',
+        '<div class="fp-header">',
+        '  <span class="fp-badge">—</span>',
+        '  <span class="fp-page"></span>',
+        '  <span class="fp-spacer"></span>',
+        '  <button class="fp-btn fp-zoom-out" title="缩小">−</button>',
+        '  <button class="fp-btn fp-zoom-in" title="放大">+</button>',
+        '  <button class="fp-btn fp-jump" title="定位到原文">⌖</button>',
+        '  <button class="fp-btn fp-close" title="关闭">✕</button>',
+        "</div>",
+        '<div class="fp-canvas-wrap"><img class="fp-img" alt="" /></div>',
+        '<div class="fp-caption"><div class="fp-caption-text"></div><div class="fp-hint"></div></div>',
+      ].join("");
+      this.doc.body.append(p);
+      this.panel = p;
+
+      p.querySelector(".fp-close").addEventListener("click", () => this.hide());
+      p.querySelector(".fp-zoom-in").addEventListener("click", () => this.setZoom(this.zoom * 1.25));
+      p.querySelector(".fp-zoom-out").addEventListener("click", () => this.setZoom(this.zoom / 1.25));
+      p.querySelector(".fp-jump").addEventListener("click", () => this.jumpToPinned());
+
+      const resizer = p.querySelector(".fp-resizer");
+      resizer.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = this.currentWidth();
+        const move = (ev) => {
+          const dx = startX - ev.clientX;
+          const w = Math.max(280, Math.min(this.doc.documentElement.clientWidth * 0.75, startW + dx));
+          this.panelWidth = Math.round(w);
+          this.applyLayout();
+        };
+        const up = () => {
+          win.removeEventListener("pointermove", move, true);
+          win.removeEventListener("pointerup", up, true);
+        };
+        const win = this.doc.defaultView;
+        win.addEventListener("pointermove", move, true);
+        win.addEventListener("pointerup", up, true);
+      });
+      return p;
+    }
+
+    currentWidth() {
+      if (this.panelWidth) return this.panelWidth;
+      const w = Math.round(this.doc.documentElement.clientWidth * 0.4);
+      return Math.max(300, Math.min(w, 720));
+    }
+
+    applyLayout() {
+      if (!this.panel) return;
+      const w = this.currentWidth();
+      this.panel.style.width = w + "px";
+      const split = this.doc.getElementById("split-view");
+      if (split) split.style.insetInlineEnd = w + "px";
+    }
+
+    setLoading() {
+      const cap = this.panel && this.panel.querySelector(".fp-caption-text");
+      if (cap) cap.textContent = "正在渲染…";
+      const hint = this.panel && this.panel.querySelector(".fp-hint");
+      if (hint) hint.textContent = "";
+    }
+
+    setImage(url) {
+      const img = this.panel.querySelector(".fp-img");
+      img.src = url;
+      this.setZoom(this.zoom);
+    }
+
+    setZoom(z) {
+      this.zoom = Math.max(0.5, Math.min(4, z));
+      const img = this.panel && this.panel.querySelector(".fp-img");
+      if (img) {
+        img.style.width = Math.round(this.zoom * 100) + "%";
+      }
+    }
+
+    renderCaption(caption, pageIndex) {
+      const badge = this.panel.querySelector(".fp-badge");
+      const pageEl = this.panel.querySelector(".fp-page");
+      const textEl = this.panel.querySelector(".fp-caption-text");
+      const hint = this.panel.querySelector(".fp-hint");
+      badge.textContent = caption ? caption.label : "Figure";
+      pageEl.textContent = "p." + (pageIndex + 1);
+
+      const full = (caption && caption.text) || "";
+      const title = (caption && caption.title) || full;
+      const hasMore = full.length > title.length + 8;
+
+      textEl.textContent = this.captionExpanded ? full : title;
+
+      let toggle = this.panel.querySelector(".fp-expand");
+      if (!toggle) {
+        toggle = this.doc.createElement("button");
+        toggle.className = "fp-expand";
+        this.panel.querySelector(".fp-caption").append(toggle);
+      }
+      toggle.style.display = hasMore ? "" : "none";
+      toggle.textContent = this.captionExpanded ? "收起图注" : "展开图注";
+      toggle.onclick = () => {
+        this.captionExpanded = !this.captionExpanded;
+        this.renderCaption(caption, pageIndex);
+      };
+
+      if (caption && caption.text) {
+        const same = caption.pageIndex === pageIndex;
+        hint.textContent = same ? "" : "图注位于第 " + (caption.pageIndex + 1) + " 页";
+      } else {
+        hint.textContent = "未识别到图注 — 可点击图注文字再次尝试";
+      }
+    }
+
+    jumpToPinned() {
+      if (!this.pinned) return;
+      try {
+        this.reader.navigate({ pageIndex: this.pinned.pageIndex });
+      } catch (e) {
+        log("navigate failed " + e);
+      }
+    }
+
+    showLast() {
+      if (!this.pinned) return false;
+      this.ensurePanel();
+      this.applyLayout();
+      this.setZoom(this.zoom);
+      return true;
+    }
+
+    toggle() {
+      if (this.panel && this.panel.isConnected) {
+        this.hide();
+        return;
+      }
+      if (this.showLast()) return;
+      this.toast("点击图中任意图（或图注），即可钉在右侧");
+    }
+
+    hide() {
+      if (this.panel) {
+        this.panel.remove();
+        this.panel = null;
+      }
+      const split = this.doc.getElementById("split-view");
+      if (split) split.style.insetInlineEnd = "";
+    }
+
+    toast(msg) {
+      const t = this.doc.createElement("div");
+      t.className = "figurepin-toast";
+      t.textContent = msg;
+      this.doc.body.append(t);
+      setTimeout(() => t.remove(), 2600);
+    }
+
+    bindGlobalKeys() {
+      this.doc.addEventListener(
+        "keydown",
+        (e) => {
+          if (e.key === "Escape" && this.panel && this.panel.isConnected) {
+            this.hide();
+          }
+        },
+        true
+      );
+    }
+
+    /* ---------------- dev ---------------- */
+
+    async devAutoTest() {
+      try {
+        const view = this.activeView();
+        const app = this.app(view);
+        if (!app || !app.pdfDocument) {
+          this.devStatus = { error: "no pdfDocument", views: this.views().length };
+          return;
+        }
+        const pageIndex = Math.max(0, (app.pdfViewer.currentPageNumber || 1) - 1);
+        const page = await this.analyze(pageIndex);
+        const caps = page.lines.filter((l) => isCaption(l.text));
+        this.devStatus = {
+          views: this.views().length,
+          numPages: app.pdfDocument.numPages,
+          pageIndex,
+          pageSize: [page.width, page.height],
+          lines: page.lines.length,
+          captions: caps.slice(0, 8).map((c) => ({ label: captionLabel(c.text), text: c.text.slice(0, 80) })),
+          errors: this.errors.slice(0, 5),
+        };
+        if (caps.length) {
+          const cap = caps[0];
+          const bodyFs = await this.bodyFont();
+          const block = this.blockAround(page, { x: (cap.x0 + cap.x1) / 2, y: cap.y1 + 20 }, null, bodyFs);
+          this.devStatus.block = block;
+          if (block) {
+            const url = await this.renderRegion(pageIndex, block);
+            this.devCrop = url;
+            this.devStatus.cropLen = url.length;
+          }
+        }
+      } catch (e) {
+        this.devStatus = { error: String(e), errors: this.errors.slice(0, 5) };
+      }
+    }
+
+    devClick(pageNumber, fx = 0.5, fy = 0.5) {
+      const view = this.activeView();
+      if (!view || !view._iframeWindow) return "no view";
+      const d = view._iframeWindow.document;
+      const pe = d.querySelector('.page[data-page-number="' + pageNumber + '"]');
+      if (!pe) return "no page";
+      const cv = pe.querySelector("canvas");
+      if (!cv) return "no canvas";
+      const rect = cv.getBoundingClientRect();
+      const ev = new view._iframeWindow.MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: rect.left + rect.width * fx,
+        clientY: rect.top + rect.height * fy,
+      });
+      cv.dispatchEvent(ev);
+      return "dispatched";
+    }
+
+    getStatus() {
+      return {
+        reader: !!this.reader,
+        views: this.views().length,
+        instrumented: this.boundDocs ? "yes" : "no",
+        hasPdf: !!this.pdfDocument(),
+        panel: !!(this.panel && this.panel.isConnected),
+        pinned: this.pinned
+          ? { page: this.pinned.pageIndex, rect: this.pinned.rect, label: this.pinned.caption && this.pinned.caption.label }
+          : null,
+        dev: this.devStatus,
+        errors: this.errors.slice(0, 10),
+        log: LOG.slice(-40),
+      };
+    }
+
+    takeDevCrop() {
+      const c = this.devCrop;
+      this.devCrop = null;
+      return c;
+    }
+
+    injectStyle() {
+      if (this.doc.getElementById("figurepin-style")) return;
+      const css = `
+.figurepin-panel{position:absolute;top:41px;bottom:var(--bottom-placeholder-height,0px);inset-inline-end:0;
+  min-width:280px;display:flex;flex-direction:column;z-index:24;
+  background:var(--material-background,#fff);color:var(--fill-primary,#222);
+  border-inline-start:1px solid var(--material-panedivider,rgba(0,0,0,.15));
+  box-shadow:-2px 0 8px rgba(0,0,0,.06);}
+.figurepin-panel .fp-resizer{position:absolute;inset-inline-start:-4px;top:0;bottom:0;width:8px;cursor:ew-resize;z-index:2;}
+.figurepin-panel .fp-header{display:flex;align-items:center;gap:6px;height:36px;padding:0 8px;flex:none;
+  border-bottom:1px solid var(--material-panedivider,rgba(0,0,0,.1));font-size:12px;}
+.figurepin-panel .fp-badge{font-weight:600;color:var(--fill-primary,#222);}
+.figurepin-panel .fp-page{color:var(--fill-tertiary,#888);}
+.figurepin-panel .fp-spacer{flex:1;}
+.figurepin-panel .fp-btn{border:0;background:transparent;color:var(--fill-secondary,#555);width:24px;height:24px;
+  border-radius:4px;cursor:pointer;font-size:14px;line-height:1;display:flex;align-items:center;justify-content:center;}
+.figurepin-panel .fp-btn:hover{background:var(--fill-quinary,rgba(0,0,0,.08));}
+.figurepin-panel .fp-canvas-wrap{flex:1;overflow:auto;background:#fff;padding:10px;display:flex;align-items:flex-start;justify-content:center;}
+.figurepin-panel .fp-img{display:block;max-width:none;height:auto;box-shadow:0 0 0 1px rgba(0,0,0,.06);}
+.figurepin-panel .fp-caption{flex:none;max-height:38%;overflow:auto;padding:10px 12px;font-size:12.5px;line-height:1.6;
+  border-top:1px solid var(--material-panedivider,rgba(0,0,0,.1));white-space:pre-wrap;}
+.figurepin-panel .fp-caption-text{color:var(--fill-primary,#222);}
+.figurepin-panel .fp-hint{margin-top:6px;font-size:11px;color:var(--fill-tertiary,#999);}
+.figurepin-panel .fp-expand{margin-top:6px;font-size:11px;color:var(--accent-blue,#2563eb);background:none;border:0;padding:0;cursor:pointer;}
+.figurepin-panel .fp-expand:hover{text-decoration:underline;}
+.figurepin-toast{position:absolute;left:50%;bottom:40px;transform:translateX(-50%);z-index:40;
+  background:rgba(30,30,30,.9);color:#fff;padding:8px 14px;border-radius:8px;font-size:12.5px;}
+`;
+      const style = this.doc.createElement("style");
+      style.id = "figurepin-style";
+      style.textContent = css;
+      this.doc.head.append(style);
+    }
+
+    destroy() {
+      this._destroyed = true;
+      if (this._instrumentTimer) clearInterval(this._instrumentTimer);
+      this.hide();
+      const style = this.doc.getElementById("figurepin-style");
+      if (style) style.remove();
+      delete window[KEY];
+    }
+  }
+
+  const instance = new FigurePin();
+  window[KEY] = instance;
+  instance.init().catch((e) => log("init rejected " + e));
+})();

@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "Figure Pin",
+  "version": "0.1.20",
+  "description": "Pin a figure (and its caption) beside the text you are reading.",
+  "author": "limbo",
+  "applications": {
+    "zotero": {
+      "id": "figure-pin@limbo.local",
+      "strict_min_version": "7.0",
+      "strict_max_version": "10.99.99",
+      "update_url": "https://example.com/figure-pin/updates.json"
+    }
+  }
+}
