@@ -778,6 +778,71 @@ test("Task 07: analyze() filters 90-degree rotated arXiv watermarks and header/f
   assert.ok(page.contentY0 > 600 && page.contentY1 < 700, "contentY0/contentY1 must reflect real content bounds");
 });
 
+test("Task 08: blockAround excludes caption text from crop, separates stacked figures, and supports clicking caption", async () => {
+  const pdfDocument = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport({ scale }) {
+          return { width: 600 * scale, height: 800 * scale };
+        },
+        async getTextContent() {
+          return {
+            items: [
+              // Top body paragraph (6 lines so normal branch is active: y=700..760)
+              { str: "Body paragraph top line 1 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 750] },
+              { str: "Body paragraph top line 2 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 738] },
+              { str: "Body paragraph top line 3 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 726] },
+              { str: "Body paragraph top line 4 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 714] },
+              // [Figure 1 graphic occupies y=520..695]
+              // Fig. 1 two-line caption at base=502 and base=490 (fs=8.5)
+              { str: "Fig. 1. Overview of the architecture across multiple stages", width: 420, height: 8.5, transform: [8.5, 0, 0, 8.5, 72, 502] },
+              { str: "showing encoder and decoder modules in detail.", width: 300, height: 8.5, transform: [8.5, 0, 0, 8.5, 72, 490] },
+              // [Figure 2 graphic sits IMMEDIATELY below Fig. 1 caption at y=310..484, with larger gap to its own caption at base=270]
+              // Fig. 2 caption at base=270 (fs=8.5)
+              { str: "Fig. 2. Quantitative ablation results on benchmark datasets.", width: 410, height: 8.5, transform: [8.5, 0, 0, 8.5, 72, 270] },
+              // Bottom body paragraph (y=180..220)
+              { str: "Body paragraph bottom line 1 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 210] },
+              { str: "Body paragraph bottom line 2 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 198] },
+              { str: "Body paragraph bottom line 3 spanning full single column width.", width: 450, height: 10, transform: [10, 0, 0, 10, 72, 186] },
+            ],
+          };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({ pdfDocument });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  const page = await fp.analyze(0);
+  const bodyFs = await fp.bodyFont();
+
+  // 1) Click Figure 1 (y=600): bottom must stop ABOVE Fig. 1 caption (~509), NOT merge Fig. 2 down to y=220!
+  const b1 = fp.blockAround(page, { x: 250, y: 600 }, null, bodyFs);
+  assert.ok(b1, "Figure 1 block should be found");
+  assert.ok(b1.y0 > 508, `Figure 1 bottom (${b1.y0}) must sit above Fig. 1 caption top (~508.8), excluding caption & Fig. 2`);
+  assert.ok(b1.y1 < 714, `Figure 1 top (${b1.y1}) must sit below top body paragraph`);
+  const c1 = await fp.findCaption(page, b1);
+  assert.equal(c1.label, "Fig. 1");
+
+  // 2) Click Figure 2 (y=390): top must stop BELOW Fig. 1 caption bottom (~488), bottom ABOVE Fig. 2 caption (~277)
+  const b2 = fp.blockAround(page, { x: 250, y: 390 }, null, bodyFs);
+  assert.ok(b2, "Figure 2 block should be found");
+  assert.ok(b2.y1 < 489, `Figure 2 top (${b2.y1}) must sit below Fig. 1 caption second line (~488)`);
+  assert.ok(b2.y0 > 276, `Figure 2 bottom (${b2.y0}) must sit above Fig. 2 caption (~276.8)`);
+  const c2 = await fp.findCaption(page, b2);
+  assert.equal(c2.label, "Fig. 2", "Figure 2 must match Fig. 2 caption below it rather than closer Fig. 1 caption above");
+
+  // 3) Click directly on Fig. 1 caption line (y=504) -> shifts into Figure 1 graphic above
+  const capLine = page.lines.find((l) => l.text.startsWith("Fig. 1."));
+  const bFromCap = fp.blockAround(page, { x: 200, y: 504 }, capLine, bodyFs);
+  assert.ok(bFromCap, "clicking caption directly should locate its figure block");
+  assert.ok(bFromCap.y0 > 508 && bFromCap.y1 > 650, "clicking Fig. 1 caption should return Figure 1 graphic box above it");
+});
+
+
 
 
 

@@ -37,6 +37,17 @@
     return CAP_LATIN.test(text) || CAP_CJK.test(text);
   }
 
+  function captionKind(text) {
+    if (!text) return "figure";
+    if (
+      /^\s*(?:(?:extended|supplementary|suppl\.?|supporting|appendix)\s+)?tab(?:le)?s?\b/i.test(text) ||
+      /^\s*(?:附|补充|扩展)?\s*表/.test(text)
+    ) {
+      return "table";
+    }
+    return "figure";
+  }
+
   function captionLabel(text) {
     if (!text) return "";
     let m = text.match(
@@ -514,13 +525,30 @@
       return this.bodyLike(page, l, col, bodyFs);
     }
 
-    blockAround(page, point, line, bodyFs) {
-      const col = this.column(page, point.x);
-      const colW = col.x1 - col.x0;
+    captionBlocks(page) {
+      if (!page._captionBlocks) {
+        page._captionBlocks = page.lines
+          .filter((l) => isCaption(l.text))
+          .map((l) => this.makeCaption(page, l));
+      }
+      return page._captionBlocks;
+    }
 
-      // --- figure-dominant page: capture the whole figure, ignore columns ---
+    _computeBlock(page, probeX, probeY, line, bodyFs, allCaps) {
+      const col = this.column(page, probeX);
+      const colW = col.x1 - col.x0;
+      const inAnyCap = (l) =>
+        allCaps.some(
+          (c) =>
+            l.y1 <= c.blockY1 + 1 &&
+            l.y0 >= c.blockY0 - 1 &&
+            overlapWidth(l.x0, l.x1, c.blockX0, c.blockX1) > 4
+        );
+
+      // --- figure-dominant page: capture the whole figure, bound by captions ---
       const bodyInCol = page.lines.filter(
         (l) =>
+          !inAnyCap(l) &&
           l.x1 - l.x0 >= colW * 0.5 &&
           Math.abs(l.fs - bodyFs) <= Math.max(0.9, bodyFs * 0.16) &&
           overlapWidth(l.x0, l.x1, col.x0, col.x1) >= (l.x1 - l.x0) * 0.5
@@ -528,41 +556,50 @@
       if (bodyInCol.length < 6) {
         let top = page.height * 0.96;
         let bottom = page.height * 0.04;
-        const caps = page.lines.filter((l) => isCaption(l.text));
-        if (caps.length) {
-          // caption closest to the bottom of the page
-          let cap = caps[0];
-          for (const c of caps) if (c.y0 < cap.y0) cap = c;
-          if (cap.y1 <= point.y) bottom = cap.y1 + 4;
-          else if (cap.y0 >= point.y) top = cap.y0 - 4;
+        for (const cap of allCaps) {
+          if (cap.blockY1 <= probeY + 1) bottom = Math.max(bottom, cap.blockY1 + 2);
+          else if (cap.blockY0 >= probeY - 1) top = Math.min(top, cap.blockY0 - 2);
         }
         const x0 = Math.max(0, page.contentX0 - 2);
         const x1 = Math.min(page.width, page.contentX1 + 2);
-        if (top - bottom < 60) return null;
+        if (top - bottom < 36) return null;
         return { x0, y0: bottom, x1, y1: top };
       }
 
-      // --- normal page: use body-text boundaries, per column ---
+      // --- normal page: use body-text and caption-block boundaries per column ---
       const cands = page.lines.filter(
         (l) =>
           l !== line &&
+          !inAnyCap(l) &&
           overlapWidth(l.x0, l.x1, col.x0, col.x1) >= (l.x1 - l.x0) * 0.5 &&
           this.bodyLike(page, l, col, bodyFs)
       );
       const body = cands.filter((l) =>
         cands.some((o) => o !== l && Math.abs(o.y0 - l.y0) < Math.max(l.fs, o.fs) * 2.2)
       );
-      const above = body.filter((l) => l.y0 >= point.y);
-      const below = body.filter((l) => l.y1 <= point.y);
+      const above = body.filter((l) => l.y0 >= probeY);
+      const below = body.filter((l) => l.y1 <= probeY);
 
-      let top = Math.min(page.contentY1, page.height * 0.94);
-      let bottom = Math.max(page.contentY0, page.height * 0.04);
-      if (above.length) top = Math.min.apply(null, above.map((l) => l.y0)) - 1;
-      if (below.length) bottom = Math.max.apply(null, below.map((l) => l.y1)) + 1;
+      let top = above.length ? Math.min.apply(null, above.map((l) => l.y0)) - 1 : page.height * 0.96;
+      let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.04;
+
+      const colCaps = allCaps.filter((c) => overlapWidth(c.blockX0, c.blockX1, col.x0, col.x1) > 8);
+      let capBlockedAbove = false;
+      let capBlockedBelow = false;
+      for (const cap of colCaps) {
+        if (cap.blockY1 <= probeY + 1) {
+          bottom = Math.max(bottom, cap.blockY1 + 2);
+          capBlockedBelow = true;
+        } else if (cap.blockY0 >= probeY - 1) {
+          top = Math.min(top, cap.blockY0 - 2);
+          capBlockedAbove = true;
+        }
+      }
 
       // If the figure sits at the top/bottom edge of the page, it may span
       // the full text width even on a two-column page.
-      const atEdge = above.length === 0 || below.length === 0;
+      const atEdge =
+        (above.length === 0 && !capBlockedAbove) || (below.length === 0 && !capBlockedBelow);
       const x0 = Math.max((atEdge ? page.contentX0 : col.x0) - 4, 0);
       const x1 = Math.min((atEdge ? page.contentX1 : col.x1) + 4, page.width);
       if (top - bottom < 26) return null;
@@ -570,19 +607,50 @@
       return { x0, y0: bottom, x1, y1: top };
     }
 
+    blockAround(page, point, line, bodyFs) {
+      const allCaps = this.captionBlocks(page);
+      const clickedCap = allCaps.find(
+        (c) =>
+          point.x >= c.blockX0 - 6 &&
+          point.x <= c.blockX1 + 6 &&
+          point.y >= c.blockY0 - 3 &&
+          point.y <= c.blockY1 + 3
+      );
+      if (clickedCap) {
+        const primaryY =
+          clickedCap.kind === "table" ? clickedCap.blockY0 - 16 : clickedCap.blockY1 + 16;
+        const fallbackY =
+          clickedCap.kind === "table" ? clickedCap.blockY1 + 16 : clickedCap.blockY0 - 16;
+        return (
+          this._computeBlock(page, point.x, primaryY, null, bodyFs, allCaps) ||
+          this._computeBlock(page, point.x, fallbackY, null, bodyFs, allCaps)
+        );
+      }
+      return this._computeBlock(page, point.x, point.y, line, bodyFs, allCaps);
+    }
+
     nearestCaption(page, block) {
-      const caps = page.lines.filter((l) => isCaption(l.text));
+      const caps = this.captionBlocks(page);
       let best = null;
-      let bestD = Infinity;
+      let bestScore = Infinity;
       for (const c of caps) {
-        const d = c.y1 < block.y0 ? block.y0 - c.y1 : c.y0 > block.y1 ? c.y0 - block.y1 : 0;
-        if (d < bestD) {
-          bestD = d;
+        if (overlapWidth(c.blockX0, c.blockX1, block.x0 - 12, block.x1 + 12) <= 0) continue;
+        const d =
+          c.blockY1 < block.y0
+            ? block.y0 - c.blockY1
+            : c.blockY0 > block.y1
+            ? c.blockY0 - block.y1
+            : 0;
+        if (d > 160) continue;
+        const natural =
+          c.kind === "table" ? c.blockY0 >= block.y1 - 8 : c.blockY1 <= block.y0 + 8;
+        const score = d + (natural ? 0 : 80);
+        if (score < bestScore) {
+          bestScore = score;
           best = c;
         }
       }
-      if (best && bestD <= 160) return this.makeCaption(page, best);
-      return null;
+      return best;
     }
 
     async findCaption(page, block) {
@@ -611,6 +679,7 @@
 
     makeCaption(page, line) {
       const fs = line.fs;
+      const usedLines = [line];
       const parts = [line.text];
       let prev = line;
 
@@ -626,6 +695,7 @@
         if (gap > Math.max(8, fs * 1.8)) break;
         if (l.fs > fs * 1.3) break;
         parts.push(l.text);
+        usedLines.push(l);
         prev = l;
         if (parts.length >= 10) break;
       }
@@ -648,6 +718,7 @@
         .sort((a, b) => b.y1 - a.y1);
       for (const l of other) {
         parts.push(l.text);
+        usedLines.push(l);
         if (parts.length >= 18) break;
       }
 
@@ -656,6 +727,7 @@
       const title = m ? m[1] : text.slice(0, 240);
 
       return {
+        kind: captionKind(line.text),
         label: captionLabel(line.text),
         title,
         text,
@@ -664,6 +736,10 @@
         x1: line.x1,
         y0: line.y0,
         y1: line.y1,
+        blockX0: Math.min.apply(null, usedLines.map((l) => l.x0)),
+        blockX1: Math.max.apply(null, usedLines.map((l) => l.x1)),
+        blockY0: Math.min.apply(null, usedLines.map((l) => l.y0)),
+        blockY1: Math.max.apply(null, usedLines.map((l) => l.y1)),
       };
     }
 
