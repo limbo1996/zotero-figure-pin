@@ -543,6 +543,154 @@
     return best;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* full-document async figure discovery                                */
+  /* ------------------------------------------------------------------ */
+
+  function isValidRect(rect) {
+    return !!(rect && rect.y1 - rect.y0 >= 45 && rect.x1 - rect.x0 >= 40);
+  }
+
+  function rectOverlapRatio(a, b) {
+    const ow = overlapWidth(a.x0, a.x1, b.x0, b.x1);
+    const oh = overlapWidth(a.y0, a.y1, b.y0, b.y1);
+    if (ow <= 0 || oh <= 0) return 0;
+    const inter = ow * oh;
+    const areaA = Math.max(1, (a.x1 - a.x0) * (a.y1 - a.y0));
+    const areaB = Math.max(1, (b.x1 - b.x0) * (b.y1 - b.y0));
+    return inter / Math.min(areaA, areaB);
+  }
+
+  async function scanAllFigures({
+    numPages,
+    getPageData,
+    bodyFs,
+    isCanceled,
+    yieldEvery = 4,
+  } = {}) {
+    if (!numPages || numPages <= 0 || typeof getPageData !== "function") return [];
+    if (isCanceled && isCanceled()) return [];
+
+    const pageCache = new Map();
+    const fetchPage = async (idx) => {
+      if (idx < 0 || idx >= numPages) return null;
+      if (pageCache.has(idx)) return pageCache.get(idx);
+      const data = await getPageData(idx);
+      pageCache.set(idx, data || null);
+      return data || null;
+    };
+
+    let resolvedBodyFs = bodyFs;
+    if (!resolvedBodyFs) {
+      const sampleCount = Math.min(numPages, 6);
+      const samplePages = [];
+      for (let i = 0; i < sampleCount; i++) {
+        if (isCanceled && isCanceled()) return [];
+        const p = await fetchPage(i);
+        if (p) samplePages.push(p);
+      }
+      resolvedBodyFs = estimateBodyFont(samplePages);
+    }
+
+    const claimedByPage = new Map();
+    const markClaimed = (pageIdx, rect) => {
+      let arr = claimedByPage.get(pageIdx);
+      if (!arr) {
+        arr = [];
+        claimedByPage.set(pageIdx, arr);
+      }
+      arr.push(rect);
+    };
+    const isAlreadyClaimed = (pageIdx, rect) => {
+      const arr = claimedByPage.get(pageIdx);
+      if (!arr) return false;
+      return arr.some((r) => rectOverlapRatio(r, rect) > 0.6);
+    };
+
+    const probeAdjacentPage = async (adjIdx, yRatios) => {
+      const adjPage = await fetchPage(adjIdx);
+      if (!adjPage) return null;
+      const adjCaps = captionBlocks(adjPage);
+      const probeX = adjPage.width / 2;
+      for (const ratio of yRatios) {
+        const cand = computeBlock(
+          adjPage,
+          probeX,
+          adjPage.height * ratio,
+          null,
+          resolvedBodyFs,
+          adjCaps
+        );
+        if (!isValidRect(cand)) continue;
+        if (isAlreadyClaimed(adjIdx, cand)) continue;
+        if (nearestCaption(adjPage, cand)) continue;
+        return { figPageIndex: adjIdx, rect: cand };
+      }
+      return null;
+    };
+
+    const results = [];
+    for (let p = 0; p < numPages; p++) {
+      if (isCanceled && isCanceled()) return [];
+      if (yieldEvery > 0 && p > 0 && p % yieldEvery === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+        if (isCanceled && isCanceled()) return [];
+      }
+
+      const page = await fetchPage(p);
+      if (!page) continue;
+      if (isCanceled && isCanceled()) return [];
+
+      const allCaps = captionBlocks(page);
+      if (!allCaps.length) continue;
+
+      const sortedCaps = allCaps
+        .slice()
+        .sort((a, b) => b.blockY1 - a.blockY1 || a.blockX0 - b.blockX0);
+
+      for (const cap of sortedCaps) {
+        const probeX = (cap.blockX0 + cap.blockX1) / 2;
+        const primaryY = cap.kind === "table" ? cap.blockY0 - 16 : cap.blockY1 + 16;
+        const fallbackY = cap.kind === "table" ? cap.blockY1 + 16 : cap.blockY0 - 16;
+
+        let figPageIndex = p;
+        let rect = computeBlock(page, probeX, primaryY, null, resolvedBodyFs, allCaps);
+        if (!isValidRect(rect)) {
+          rect = computeBlock(page, probeX, fallbackY, null, resolvedBodyFs, allCaps);
+        }
+
+        if (!isValidRect(rect)) {
+          let cross = null;
+          if (cap.blockY1 > page.height * 0.55 && p > 0) {
+            cross = await probeAdjacentPage(p - 1, [0.2, 0.5]);
+          } else if (cap.blockY0 < page.height * 0.45 && p + 1 < numPages) {
+            cross = await probeAdjacentPage(p + 1, [0.8, 0.5]);
+          }
+          if (cross) {
+            figPageIndex = cross.figPageIndex;
+            rect = cross.rect;
+          }
+        }
+
+        if (!isValidRect(rect)) continue;
+
+        markClaimed(figPageIndex, rect);
+        results.push({
+          id: `${figPageIndex}:${Math.round(rect.y0)}:${cap.label}`,
+          figPageIndex,
+          rect,
+          caption: cap,
+          label: cap.label,
+          kind: cap.kind,
+          category: cap.category,
+        });
+      }
+    }
+
+    if (isCanceled && isCanceled()) return [];
+    return results;
+  }
+
   root.__figurePinScanner = {
     isCaption,
     captionKind,
@@ -557,5 +705,6 @@
     captionBlocks,
     blockAround,
     nearestCaption,
+    scanAllFigures,
   };
 })(typeof window !== "undefined" ? window : globalThis);

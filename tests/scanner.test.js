@@ -191,3 +191,168 @@ test("Task 13.4: estimateBodyFont, column, bodyLike, blockAround, and nearestCap
   assert.ok(cap);
   assert.equal(cap.label, "Fig. 1");
 });
+
+test("Task 14.1: scanAllFigures discovers figures, tables, and supplementary figures in document order across single- and two-column pages", async () => {
+  const S = loadScanner();
+  const vp = { width: 600, height: 800 };
+
+  // Page 0: two-column body at bottom + full-width Fig. 1 above its caption
+  const p0Items = [];
+  for (let i = 0; i < 8; i++) {
+    const y = 260 - i * 14;
+    p0Items.push(makeTextItem("Left column body text spanning full column width here.", 50, y, 230, 9.5));
+    p0Items.push(makeTextItem("Right column body text spanning full column width here.", 320, y, 230, 9.5));
+  }
+  p0Items.push(makeTextItem("Fig. 1 | Architecture overview of the pipeline.", 50, 320, 480, 8.5));
+
+  // Page 1: single-column page with Table 1 (caption above table) and Extended Data Fig. 1 (caption below figure)
+  const p1Items = [
+    makeTextItem("Table 1: Summary of benchmark metrics across cohorts.", 60, 720, 460, 9),
+    makeTextItem("Method", 60, 700, 50, 9),
+    makeTextItem("AUROC", 260, 700, 50, 9),
+    makeTextItem("Baseline", 60, 682, 55, 9),
+    makeTextItem("0.88", 260, 682, 30, 9),
+    makeTextItem("Ours", 60, 664, 40, 9),
+    makeTextItem("0.95", 260, 664, 30, 9),
+  ];
+  // Body paragraph separating Table 1 and Extended Data Fig. 1
+  for (let i = 0; i < 6; i++) {
+    p1Items.push(
+      makeTextItem(
+        "Single column body paragraph text spanning the full content width of the page.",
+        60,
+        590 - i * 14,
+        480,
+        9.5
+      )
+    );
+  }
+  // Extended Data Fig. 1 graphic at y = 210..500, caption at y = 180
+  p1Items.push(makeTextItem("Extended Data Fig. 1 | Subgroup sensitivity analysis.", 60, 180, 450, 8.5));
+
+  const pages = [
+    S.extractPageData(0, vp, { items: p0Items }),
+    S.extractPageData(1, vp, { items: p1Items }),
+  ];
+
+  const results = await S.scanAllFigures({
+    numPages: pages.length,
+    getPageData: async (i) => pages[i],
+    bodyFs: 9.5,
+  });
+
+  assert.equal(results.length, 3);
+
+  assert.equal(results[0].label, "Fig. 1");
+  assert.equal(results[0].kind, "figure");
+  assert.equal(results[0].category, "figure");
+  assert.equal(results[0].figPageIndex, 0);
+  assert.equal(results[0].id, `0:${Math.round(results[0].rect.y0)}:Fig. 1`);
+  assert.ok(results[0].rect.y0 > 325 && results[0].rect.y1 - results[0].rect.y0 >= 45);
+
+  assert.equal(results[1].label, "Table 1");
+  assert.equal(results[1].kind, "table");
+  assert.equal(results[1].category, "table");
+  assert.equal(results[1].figPageIndex, 1);
+  assert.ok(results[1].rect.y1 < 720 && results[1].rect.y1 - results[1].rect.y0 >= 45);
+
+  assert.equal(results[2].label, "Ext. Fig. 1");
+  assert.equal(results[2].kind, "figure");
+  assert.equal(results[2].category, "supp");
+  assert.equal(results[2].figPageIndex, 1);
+  assert.ok(results[2].rect.y0 > 185 && results[2].rect.y1 - results[2].rect.y0 >= 45);
+});
+
+test("Task 14.2: scanAllFigures performs cross-page matching for previous-page full-page figures and next-page figures", async () => {
+  const S = loadScanner();
+  const vp = { width: 600, height: 800 };
+
+  // Page 0: full-page figure with only tiny axis labels (no body text, no caption)
+  const p0 = S.extractPageData(0, vp, {
+    items: [
+      makeTextItem("A", 60, 720, 10, 11),
+      makeTextItem("B", 60, 400, 10, 11),
+      makeTextItem("Time (h)", 280, 90, 45, 8),
+    ],
+  });
+
+  // Page 1: Caption for Fig. 2 at very top (y=735), dense body text right below (y=97..705),
+  // and caption for Fig. S1 at very bottom (y=80)
+  const p1Items = [
+    makeTextItem("Fig. 2 | Full-page multi-panel microscopy results from previous page.", 60, 735, 470, 8.5),
+  ];
+  for (let i = 0; i < 39; i++) {
+    p1Items.push(
+      makeTextItem(
+        "Dense body text paragraph occupying the middle of page two without space for figures.",
+        60,
+        705 - i * 16,
+        480,
+        9.5
+      )
+    );
+  }
+  p1Items.push(makeTextItem("Fig. S1 | Supplementary plot rendered on the next page.", 60, 80, 440, 8.5));
+  const p1 = S.extractPageData(1, vp, { items: p1Items });
+
+  // Page 2: uncaptioned figure at top half (y=420..760), body text below (y=120..380)
+  const p2Items = [makeTextItem("Panel a", 70, 700, 35, 8)];
+  for (let i = 0; i < 16; i++) {
+    p2Items.push(
+      makeTextItem(
+        "Continuation body text on page three below the supplementary figure region.",
+        60,
+        380 - i * 15,
+        480,
+        9.5
+      )
+    );
+  }
+  const p2 = S.extractPageData(2, vp, { items: p2Items });
+
+  const pages = [p0, p1, p2];
+  const results = await S.scanAllFigures({
+    numPages: pages.length,
+    getPageData: async (i) => pages[i],
+    bodyFs: 9.5,
+  });
+
+  assert.equal(results.length, 2);
+
+  // Fig. 2 caption on page 1 must link to full-page figure on page 0
+  assert.equal(results[0].label, "Fig. 2");
+  assert.equal(results[0].figPageIndex, 0);
+  assert.equal(results[0].caption.pageIndex, 1);
+  assert.ok(results[0].rect.y1 - results[0].rect.y0 > 500, "should capture full-page figure on page 0");
+
+  // Fig. S1 caption at bottom of page 1 must link to top figure on page 2
+  assert.equal(results[1].label, "Fig. S1");
+  assert.equal(results[1].category, "supp");
+  assert.equal(results[1].figPageIndex, 2);
+  assert.equal(results[1].caption.pageIndex, 1);
+  assert.ok(results[1].rect.y0 > 380 && results[1].rect.y1 > 700, "should capture top figure region on page 2");
+});
+
+test("Task 14.3: scanAllFigures supports cancellation via isCanceled() and yields across chunks", async () => {
+  const S = loadScanner();
+  const vp = { width: 600, height: 800 };
+  const emptyPage = (i) => S.extractPageData(i, vp, { items: [] });
+
+  let calls = 0;
+  let canceled = false;
+  const results = await S.scanAllFigures({
+    numPages: 12,
+    getPageData: async (i) => {
+      calls++;
+      if (i === 4) canceled = true;
+      return emptyPage(i);
+    },
+    bodyFs: 9,
+    yieldEvery: 2,
+    isCanceled: () => canceled,
+  });
+
+  assert.equal(results.length, 0);
+  assert.ok(calls < 12, `should stop early once canceled (called ${calls} times)`);
+});
+
