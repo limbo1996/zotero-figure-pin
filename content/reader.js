@@ -84,6 +84,7 @@
       this.errors = [];
       this._instrumentTimer = null;
       this._pointer = null;
+      this._pinSeq = 0;
       this._ac = new AbortController();
       this._destroyed = false;
     }
@@ -715,12 +716,13 @@
     /* ---------------- pinning / panel ---------------- */
 
     async pin(pageIndex, rect, caption) {
+      const seq = ++this._pinSeq;
       this.pinned = { pageIndex, rect, caption };
       this.captionExpanded = false;
       this.ensurePanel();
       this.setLoading();
       const url = await this.renderRegion(pageIndex, rect);
-      if (!this.pinned || this.pinned.pageIndex !== pageIndex) return;
+      if (seq !== this._pinSeq || !this.pinned) return;
       this.setImage(url);
       this.renderCaption(caption, pageIndex);
       this.applyLayout();

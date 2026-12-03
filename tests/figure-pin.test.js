@@ -170,17 +170,43 @@ function createReaderEnv(overrides = {}) {
     const t = createMockEventTarget();
     const children = [];
     const attrs = new Map();
+    let html = "";
     const el = {
       tagName: tag.toUpperCase(),
       id: "",
       className: "",
       title: "",
       textContent: "",
-      innerHTML: "",
+      src: "",
       style: {},
       dataset: {},
       isConnected: false,
       children,
+      get innerHTML() {
+        return html;
+      },
+      set innerHTML(val) {
+        html = String(val);
+        children.length = 0;
+        // Minimal parser for panel template elements with class attributes
+        const stack = [el];
+        const tokenRe = /<\/([a-zA-Z0-9]+)>|<([a-zA-Z0-9]+)([^>]*?)(\/?)>/g;
+        let m;
+        while ((m = tokenRe.exec(html))) {
+          if (m[1]) {
+            if (stack.length > 1) stack.pop();
+          } else {
+            const child = makeEl(m[2]);
+            const cls = m[3].match(/class="([^"]+)"/);
+            if (cls) child.className = cls[1];
+            const ttl = m[3].match(/title="([^"]+)"/);
+            if (ttl) child.title = ttl[1];
+            stack[stack.length - 1].append(child);
+            const selfClose = m[4] === "/" || m[2].toLowerCase() === "img" || m[2].toLowerCase() === "path" || m[2].toLowerCase() === "rect";
+            if (!selfClose) stack.push(child);
+          }
+        }
+      },
       append(child) {
         child.isConnected = true;
         child.parentNode = el;
@@ -436,5 +462,42 @@ test("Task 03: session-restored reader gets toolbar button via attach() even wit
   const btn = rEnv.doc.querySelector(".figurepin-toggle");
   assert.ok(btn, "session-restored reader must receive .figurepin-toggle button once .toolbar is present");
 });
+
+test("Task 04: rapid consecutive pins on the same page keep the latest figure instead of slow earlier render", async () => {
+  const rEnv = createReaderEnv();
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  let resolveFirst;
+  let callCount = 0;
+  fp.renderRegion = () => {
+    callCount++;
+    if (callCount === 1) {
+      return new Promise((res) => {
+        resolveFirst = res;
+      });
+    }
+    return Promise.resolve("data:image/png;base64,SECOND_FAST");
+  };
+
+  const p1 = fp.pin(2, { x0: 10, y0: 10, x1: 200, y1: 200 }, { label: "Fig. 1", title: "First.", text: "First.", pageIndex: 2 });
+  const p2 = fp.pin(2, { x0: 10, y0: 300, x1: 200, y1: 450 }, { label: "Fig. 2", title: "Second.", text: "Second.", pageIndex: 2 });
+
+  await p2;
+  assert.equal(fp.panel.querySelector(".fp-img").src, "data:image/png;base64,SECOND_FAST");
+  assert.equal(fp.panel.querySelector(".fp-badge").textContent, "Fig. 2");
+
+  // Now the slow first render resolves on the SAME pageIndex=2
+  resolveFirst("data:image/png;base64,FIRST_SLOW");
+  await p1;
+
+  assert.equal(
+    fp.panel.querySelector(".fp-img").src,
+    "data:image/png;base64,SECOND_FAST",
+    "stale render from same page must not overwrite newer pinned figure"
+  );
+  assert.equal(fp.panel.querySelector(".fp-badge").textContent, "Fig. 2");
+});
+
 
 

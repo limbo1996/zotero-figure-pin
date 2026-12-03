@@ -52,7 +52,7 @@
 
 ---
 
-### [ ] Task 04：修复同一页快速连续点图的渲染竞态覆盖
+### [x] Task 04：修复同一页快速连续点图的渲染竞态覆盖
 
 - **涉及文件**：`content/reader.js`（`pin`）
 - **问题描述**：`pin()` 在 `await this.renderRegion(...)` 返回后仅校验 `this.pinned.pageIndex !== pageIndex`。若用户在同一页先点大图 A（渲染慢）、紧接着点小图 B（渲染快），A 完成后因 `pageIndex` 相同会反过来覆盖 B。
