@@ -736,6 +736,49 @@ test("Task 06: ignores clicks on links, active selections, section headings, and
   assert.equal(fp.panel, null, "pin() must not open panel when crop is blank/null");
 });
 
+test("Task 07: analyze() filters 90-degree rotated arXiv watermarks and header/footer lines from content bounds", async () => {
+  const pdfDocument = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport({ scale }) {
+          return { width: 600 * scale, height: 800 * scale };
+        },
+        async getTextContent() {
+          return {
+            items: [
+              // 90-deg rotated arXiv stamp at far left margin x=16: transform = [0, 20, -20, 0, 16, 250]
+              { str: "arXiv:2501.00001v1 [cs.CV] 1 Jan 2025", width: 320, height: 20, transform: [0, 20, -20, 0, 16, 250] },
+              // Wide running header at top margin y=768 (above 0.93 * 800 = 744)
+              { str: "JOURNAL OF MACHINE LEARNING RESEARCH", width: 540, height: 8, transform: [8, 0, 0, 8, 30, 768] },
+              // Footer page number at bottom margin y=24 (below 0.06 * 800 = 48)
+              { str: "42", width: 14, height: 9, transform: [9, 0, 0, 9, 565, 24] },
+              // Actual body lines inside x=72..528
+              { str: "Main body paragraph line one", width: 456, height: 10, transform: [10, 0, 0, 10, 72, 680] },
+              { str: "Main body paragraph line two", width: 456, height: 10, transform: [10, 0, 0, 10, 72, 666] },
+            ],
+          };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({ pdfDocument });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  const page = await fp.analyze(0);
+  assert.equal(page.contentX0, 72, "rotated watermark and wide header must not pull contentX0 into margin");
+  assert.equal(page.contentX1, 528, "footer/header in margin must not pull contentX1 into right margin");
+  assert.equal(
+    page.lines.some((l) => l.text.includes("arXiv:")),
+    false,
+    "rotated watermark text must be excluded from lines"
+  );
+  assert.ok(page.contentY0 > 600 && page.contentY1 < 700, "contentY0/contentY1 must reflect real content bounds");
+});
+
+
 
 
 

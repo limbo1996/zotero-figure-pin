@@ -341,6 +341,7 @@
         if (!it.str || !it.str.trim() || !it.width) continue;
         const t = it.transform;
         if (!t || t.length < 6) continue;
+        if (Math.abs(t[1]) > Math.abs(t[0]) * 0.3) continue; // skip vertical/rotated watermarks
         const fs = Math.hypot(t[0], t[1]) || it.height || 10;
         const x0 = t[4];
         const base = t[5];
@@ -406,15 +407,27 @@
         pushRun(run, l.base, l.fs);
       }
       outLines.sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
-      const xs0 = Math.min.apply(null, outLines.map((l) => l.x0).concat([vp.width]));
-      const xs1 = Math.max.apply(null, outLines.map((l) => l.x1).concat([0]));
-      const ys0 = Math.min.apply(null, outLines.map((l) => l.y0).concat([0]));
-      const ys1 = Math.max.apply(null, outLines.map((l) => l.y1).concat([vp.height]));
+      const filtered = outLines.filter(
+        (l) => isCaption(l.text) || (l.y0 <= vp.height * 0.93 && l.y1 >= vp.height * 0.06)
+      );
+      const coreLines = filtered.length ? filtered : outLines;
+      const xs0 = coreLines.length
+        ? Math.min.apply(null, coreLines.map((l) => l.x0))
+        : vp.width * 0.05;
+      const xs1 = coreLines.length
+        ? Math.max.apply(null, coreLines.map((l) => l.x1))
+        : vp.width * 0.95;
+      const ys0 = coreLines.length
+        ? Math.min.apply(null, coreLines.map((l) => l.y0))
+        : vp.height * 0.05;
+      const ys1 = coreLines.length
+        ? Math.max.apply(null, coreLines.map((l) => l.y1))
+        : vp.height * 0.95;
       const data = {
         pageIndex,
         width: vp.width,
         height: vp.height,
-        lines: outLines,
+        lines: coreLines,
         contentX0: xs0,
         contentX1: xs1,
         contentY0: ys0,
