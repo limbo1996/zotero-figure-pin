@@ -22,7 +22,7 @@
 
 ---
 
-### [ ] Task 02：完善插件卸载、跨文档事件解绑与 `WeakSet` 引用管理
+### [x] Task 02：完善插件卸载、跨文档事件解绑与 `WeakSet` 引用管理
 
 - **涉及文件**：`content/main.js`（`FP.readers`、`FP.shutdown`）、`content/reader.js`（`instrument`、`bindGlobalKeys`、`ensurePanel`、`destroy`）
 - **问题描述**：

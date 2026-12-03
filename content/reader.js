@@ -84,6 +84,7 @@
       this.errors = [];
       this._instrumentTimer = null;
       this._pointer = null;
+      this._ac = new AbortController();
       this._destroyed = false;
     }
 
@@ -155,9 +156,10 @@
           if (!viewDoc) continue;
           if (this.boundDocs.has(viewDoc)) continue;
           this.boundDocs.add(viewDoc);
-          viewDoc.addEventListener("pointerdown", (e) => this.onPointerDown(e), true);
-          viewDoc.addEventListener("pointermove", (e) => this.onPointerMove(e), true);
-          viewDoc.addEventListener("click", (e) => this.onClick(view, e), true);
+          const opts = { capture: true, signal: this._ac.signal };
+          viewDoc.addEventListener("pointerdown", (e) => this.onPointerDown(e), opts);
+          viewDoc.addEventListener("pointermove", (e) => this.onPointerMove(e), opts);
+          viewDoc.addEventListener("click", (e) => this.onClick(view, e), opts);
           log("instrumented doc " + (view.type || "?"));
         } catch (e) {
           this.errors.push("instrument: " + e);
@@ -894,7 +896,7 @@
             this.hide();
           }
         },
-        true
+        { capture: true, signal: this._ac.signal }
       );
     }
 
@@ -971,6 +973,7 @@
 
     destroy() {
       this._destroyed = true;
+      this._ac.abort();
       if (this._instrumentTimer) clearInterval(this._instrumentTimer);
       this.hide();
       const style = this.doc.getElementById("figurepin-style");

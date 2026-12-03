@@ -9,7 +9,7 @@
     id: PLUGIN_ID,
     rootURI: null,
     initialized: false,
-    readers: new Set(),
+    readers: new WeakSet(),
     _toolbarHandler: null,
     _devTimer: null,
 
@@ -227,8 +227,14 @@
         for (let reader of Zotero.Reader._readers || []) {
           try {
             const win = reader._iframeWindow;
-            if (win && win[INSTANCE_KEY]) {
-              win[INSTANCE_KEY].destroy();
+            if (!win) continue;
+            const wjs = win.wrappedJSObject || win;
+            if (wjs && wjs[INSTANCE_KEY]) {
+              wjs[INSTANCE_KEY].destroy();
+            }
+            if (win.document) {
+              const btn = win.document.querySelector(".figurepin-toggle");
+              if (btn) btn.remove();
             }
           } catch (e) {}
         }
