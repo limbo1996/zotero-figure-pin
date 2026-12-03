@@ -1,6 +1,6 @@
 # Figure Pin — Zotero 图表对照阅读插件
 
-> 版本：0.2.0　｜　目标平台：Zotero 7 / 8 / 9 / 10（本机验证于 Zotero 10.0.9 / macOS）
+> 版本：0.3.0　｜　目标平台：Zotero 7 / 8 / 9 / 10（本机验证于 Zotero 10.0.9 / macOS）
 > 源码目录：`/Users/limbo/Project/MyAgent/zotero-figure-pin`
 
 ---
@@ -262,9 +262,10 @@ const canvas = targetDoc.createElement('canvas');
 
 **已可用**
 
-- 单栏 / 双栏论文的图区自动定位，整页大图、贴边图、跨页图注均可处理；
+- **全篇图表滚动流（v0.3.0）**：点击工具栏按钮默认展开右侧「全篇图表滚动流」，自动分片扫描整篇 PDF 中的正文图、表格与补充/扩展图（含跨页图注关联），按文档顺序展示；支持按类别筛选（`全部` / `图` / `表` / `补充`）、横向图号锚点胶囊快速定位、单并发 LIFO 视口懒渲染、点击卡片进入单图专注视图并用 `← 全部` 保持滚动位置返回，以及左侧点图联动高亮；
+- 单栏 / 双栏论文的图区自动定位，整页大图、贴边图、跨栏大图、表格与跨页图注均可处理；
 - 图区 2–3 倍矢量渲染，文字清晰；
-- 面板与正文滚动解耦、可调宽、可缩放、可跳回原文；
+- 面板与正文滚动解耦、可调宽、可缩放（含 `Ctrl/Cmd + 滚轮`）、深色模式适配、可精准跳回原文 `XYZ` 坐标；
 - 图注标题（首句）+ 展开全文；跨页图注标注「图注位于第 X 页」。
 
 **已知限制**
@@ -341,9 +342,15 @@ return w.__figurePin.getStatus();
 ```
 zotero-figure-pin/
 ├── PROJECT.md            本文档
+├── TASKS.md              优化与功能任务清单
 ├── manifest.json         插件清单（id: figure-pin@limbo.local）
 ├── bootstrap.js          生命周期入口 / 日志
-└── content/
-    ├── main.js           阅读器事件、注入、工具栏、开发通道
-    └── reader.js         点击、版面分析、图区/图注、渲染、面板
+├── content/
+│   ├── main.js           阅读器事件、注入、工具栏、开发通道
+│   ├── scanner.js        纯版面分析、图注识别与全篇异步图表扫描器
+│   └── reader.js         点击联动、双视图面板 UI、单并发懒渲染队列
+└── tests/
+    ├── figure-pin.test.js  基础生命周期、版面与交互回归单测
+    ├── scanner.test.js     scanner.js 图注/排版与全篇扫描单测
+    └── gallery-ui.test.js  全篇图表滚动流、懒渲染队列与联动单测
 ```

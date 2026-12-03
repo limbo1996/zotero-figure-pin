@@ -156,3 +156,56 @@
   2. `.fp-canvas-wrap` 背景改用 `var(--material-background, #f5f5f5)`，仅 `.fp-img` 保留 `#fff` 底色与细边框圆角；
   3. `jumpToPinned()` 优先调用 `app.pdfViewer.scrollPageIntoView({ pageNumber: pageIndex + 1, destArray: [null, { name: "XYZ" }, rect.x0, rect.y1 + 20, null] })` 精准滚到图顶位置，异常时再回退 `reader.navigate`。
 - **验收标准**：窄窗口下面板自动按比例收窄；深浅色主题切换视觉协调；点击 `⌖` 能直接滚到原文被钉图表的纵向位置。
+
+---
+
+## P3：全篇图表滚动流（v0.3.0）
+
+### [x] Task 13：抽离 `content/scanner.js` 并强化图注正则与文本拼词间距
+
+- **涉及文件**：`content/scanner.js`、`tests/scanner.test.js`
+- **实现要点**：
+  1. 抽离纯版面与图注分析模块挂载到 `window.__figurePinScanner`，覆盖 `isCaption`、`captionKind`、`captionCategory`、`captionLabel`、`overlapWidth`、`extractPageData`、`column`、`bodyLike`、`estimateBodyFont`、`makeCaption`、`captionBlocks`、`blockAround`、`nearestCaption`；
+  2. 扩展图注正则支持 `Extended Data Fig./Table`、`Supplementary Fig./Table`、`Fig. S1`、`Table S1/A1`、中文 `附图/附表/补充图/扩展图` 等，并在 `captionLabel` 中通过前瞻 `(?![a-zA-Z])` 防止首词首字母误拼；
+  3. 优化 `extractPageData` 斜体/下标词间缺空格修复（阈值 `0.18`）与 `makeCaption` 续读行数上限（同栏 `45` 行、双栏非表格 `90` 行）。
+- **验收标准**：`tests/scanner.test.js` 单元测试全部通过。
+
+---
+
+### [x] Task 14：实现分片异步全篇图表扫描器 `scanAllFigures`
+
+- **涉及文件**：`content/scanner.js`、`tests/scanner.test.js`
+- **实现要点**：
+  1. 分片遍历全篇页面（每 `yieldEvery = 4` 页让出主线程），支持 `isCanceled()` 取消；
+  2. 自上而下按本页主方向 → 本页反方向 → 上/下一页跨页关联探测图区，返回文档顺序的图表清单（含 `id`、`figPageIndex`、`rect`、`caption`、`label`、`kind`、`category`）。
+- **验收标准**：单栏/双栏、正文/表格/补充图、跨页图注及取消中断场景单测全部通过。
+
+---
+
+### [x] Task 15：注入 `scanner.js`、动态缓存扩容与单并发懒渲染队列
+
+- **涉及文件**：`content/main.js`、`content/reader.js`、`tests/gallery-ui.test.js`
+- **实现要点**：
+  1. `content/main.js` 的 `attach()` 先于 `reader.js` 注入 `content/scanner.js`；
+  2. `content/reader.js` 优先委托 `window.__figurePinScanner`，保留内置回退；默认缓存上限保持 `30/8`，进入全篇图表流 `openGallery()` 后自动扩容至 `60/24`；
+  3. 基于 `IntersectionObserver`（`rootMargin: "450px 0px"`）实现单并发 LIFO 懒渲染队列，空白裁切自动加 `.fp-card-empty` 隐藏，`destroy()` 时断开并清空队列。
+- **验收标准**：缓存扩容、单并发 LIFO 渲染、空白隐藏与销毁清理单测全部通过。
+
+---
+
+### [x] Task 16：实现「全篇图表滚动流」双视图面板、筛选胶囊与交互联动
+
+- **涉及文件**：`content/reader.js`、`tests/gallery-ui.test.js`
+- **实现要点**：
+  1. 面板支持 `gallery`（全篇图表滚动流）与 `single`（单图专注）双视图；点击工具栏按钮默认打开全篇图表流；0 图注时展示友好空状态引导；
+  2. 提供多类别筛选条（`全部` / `图` / `表` / `补充`）、横向锚点胶囊栏（`.fp-chips`）、统一缩放、独立图注展开/收起及精确 `XYZ` 原文跳转；
+  3. 点击卡片图片保存 `.fp-feed.scrollTop` 进入 `single` 专注视图，`← 全部` 无缝返回并恢复滚动位置；在 `gallery` 视图下点击左侧正文图可自动高亮并滚到对应卡片（无图注图则切入 `single` 视图）。
+- **验收标准**：`tests/gallery-ui.test.js` 交互单测全部通过。
+
+---
+
+### [x] Task 17：升级 `v0.3.0`、全量测试、打包 `.xpi` 并刷新重启 Zotero
+
+- **涉及文件**：`manifest.json`、`PROJECT.md`、`TASKS.md`、`figure-pin.xpi`
+- **实现要点**：升级版本号至 `0.3.0`，同步文档，通过全部 3 套测试套件，构建干净的 `figure-pin.xpi` 并打 `v0.3.0` 标签，覆盖安装至 Zotero 并以 `-purgecaches` 重启。
+- **验收标准**：全量测试 100% 通过，`figure-pin.xpi` 包含全部核心文件，Zotero 成功重启加载 `v0.3.0`。
