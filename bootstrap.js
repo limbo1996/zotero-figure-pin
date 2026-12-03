@@ -3,15 +3,28 @@
 
 var chromeHandle;
 
+function fpDevEnabled() {
+  try {
+    return !!(Zotero && Zotero.Prefs && Zotero.Prefs.get("extensions.figurepin.dev") === true);
+  } catch (e) {
+    return false;
+  }
+}
+
 function fpLog(line) {
   try {
-    var Z = Zotero;
-    Z.__fpLog = Z.__fpLog || [];
-    Z.__fpLog.push(new Date().toISOString() + " " + line);
-    if (Z.__fpLog.length > 800) {
-      Z.__fpLog.splice(0, Z.__fpLog.length - 800);
+    var msg = "[FigurePin] " + line;
+    if (Zotero && typeof Zotero.debug === "function") {
+      Zotero.debug(msg);
     }
-    Zotero.File.putContentsAsync("/tmp/figurepin.log", Z.__fpLog.join("\n") + "\n");
+    if (fpDevEnabled()) {
+      Zotero.__fpLog = Zotero.__fpLog || [];
+      Zotero.__fpLog.push(new Date().toISOString() + " " + line);
+      if (Zotero.__fpLog.length > 800) {
+        Zotero.__fpLog.splice(0, Zotero.__fpLog.length - 800);
+      }
+      Zotero.File.putContentsAsync("/tmp/figurepin.log", Zotero.__fpLog.join("\n") + "\n");
+    }
   } catch (e) {
     // ignore
   }
@@ -63,10 +76,3 @@ function shutdown({ id, version, rootURI }, reason) {
 }
 
 function uninstall(data, reason) {}
-
-function fpDevFlush() {
-  try {
-    var txt = (Zotero.__fpLog || []).join("\n");
-    Zotero.File.putContentsAsync("/tmp/figurepin.log", txt + "\n");
-  } catch (e) {}
-}

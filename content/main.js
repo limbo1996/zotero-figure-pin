@@ -15,20 +15,25 @@
 
     log(msg) {
       try {
-        Zotero.__fpLog = Zotero.__fpLog || [];
-        Zotero.__fpLog.push(new Date().toISOString() + " [main] " + msg);
-        if (Zotero.__fpLog.length > 800) {
-          Zotero.__fpLog.splice(0, Zotero.__fpLog.length - 800);
+        if (Zotero && typeof Zotero.debug === "function") {
+          Zotero.debug("[FigurePin] " + msg);
         }
-        Zotero.File.putContentsAsync("/tmp/figurepin.log", Zotero.__fpLog.join("\n") + "\n");
+        if (this.devOn()) {
+          Zotero.__fpLog = Zotero.__fpLog || [];
+          Zotero.__fpLog.push(new Date().toISOString() + " [main] " + msg);
+          if (Zotero.__fpLog.length > 800) {
+            Zotero.__fpLog.splice(0, Zotero.__fpLog.length - 800);
+          }
+          Zotero.File.putContentsAsync("/tmp/figurepin.log", Zotero.__fpLog.join("\n") + "\n");
+        }
       } catch (e) {}
     },
 
     devOn() {
       try {
-        return Zotero.Prefs.get("extensions.figurepin.dev") !== false;
+        return Zotero.Prefs.get("extensions.figurepin.dev") === true;
       } catch (e) {
-        return true;
+        return false;
       }
     },
 
@@ -55,23 +60,17 @@
         tries++;
         for (let reader of Zotero.Reader._readers || []) {
           this.attach(reader);
-          try {
-            const w = reader._iframeWindow && (reader._iframeWindow.wrappedJSObject || reader._iframeWindow);
-            if (w && w[INSTANCE_KEY] && this.devOn() && !w[INSTANCE_KEY]._devRan) {
-              w[INSTANCE_KEY]._devRan = true;
-              w[INSTANCE_KEY].devAutoTest();
-            }
-          } catch (e) {}
         }
         if (tries > 40) {
           clearInterval(this._ensureTimer);
           this._ensureTimer = null;
         }
       }, 2000);
-      this._startDevReport();
-      this._setupDevWatch();
-      if (Zotero.Prefs.get("extensions.figurepin.devOpen") === true) {
-        setTimeout(() => this._devOpenSample(), 8000);
+      if (this.devOn()) {
+        this._startDevReport();
+        if (Zotero.Prefs.get("extensions.figurepin.devOpen") === true) {
+          setTimeout(() => this._devOpenSample(), 8000);
+        }
       }
     },
 
@@ -153,7 +152,7 @@
         const cfg = {
           pluginID: this.id,
           rootURI: this.rootURI,
-          dev: true,
+          dev: this.devOn(),
         };
         try {
           wjs.__figurepin_config = cfg;
@@ -167,43 +166,6 @@
     },
 
     /* ---------------- dev helpers ---------------- */
-
-    _setupDevWatch() {
-      if (!this.devOn()) return;
-      let lastMtime = 0;
-      const tick = async () => {
-        try {
-          const path = "/tmp/figurepin-cmd.js";
-          const f = Zotero.File.pathToFile(path);
-          if (!f.exists()) return;
-          const mtime = f.lastModifiedTime;
-          if (!mtime || mtime === lastMtime) return;
-          lastMtime = mtime;
-          const code = await Zotero.File.getContentsAsync(path);
-          const out = { ts: Date.now(), ok: true, result: null, error: null };
-          try {
-            const fn = new Function("Zotero", "window", "return (async()=>{" + code + "\n})()");
-            const res = await fn(Zotero, Zotero.getMainWindow());
-            try {
-              out.result = res === undefined ? null : JSON.parse(JSON.stringify(res));
-            } catch (e) {
-              out.result = String(res);
-            }
-          } catch (e) {
-            out.ok = false;
-            out.error = String(e && e.stack ? e.stack : e);
-          }
-          await Zotero.File.putContentsAsync(
-            "/tmp/figurepin-cmd-result.json",
-            JSON.stringify(out, null, 2)
-          );
-        } catch (e) {
-          this._dwErr = (this._dwErr || 0) + 1;
-          if (this._dwErr <= 3) this.log("devwatch error: " + (e && e.stack ? e.stack : e));
-        }
-      };
-      this._devWatchTimer = setInterval(() => tick.call(this), 1200);
-    },
 
     _startDevReport() {
       if (!this.devOn()) {
@@ -232,21 +194,6 @@
               status = { error: String(e) };
             }
             out.readers.push({ tabID: reader.tabID, injected: true, status });
-            const crop = win[INSTANCE_KEY].takeDevCrop && win[INSTANCE_KEY].takeDevCrop();
-            if (crop) {
-              try {
-                const { IOUtils } = ChromeUtils.importESModule(
-                  "resource://gre/modules/IOUtils.sys.mjs"
-                );
-                const bin = atob(crop.replace(/^data:image\/png;base64,/, ""));
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                await IOUtils.write("/tmp/figurepin-crop.png", bytes);
-                out.cropWritten = true;
-              } catch (e) {
-                this.log("write crop failed: " + e);
-              }
-            }
           }
           await Zotero.File.putContentsAsync(
             "/tmp/figurepin-dev.json",
@@ -258,20 +205,6 @@
       };
       write();
       this._devTimer = setInterval(write, 4000);
-      setTimeout(() => {
-        if (this._devTimer) {
-          clearInterval(this._devTimer);
-          this._devTimer = null;
-        }
-        if (this._ensureTimer) {
-          clearInterval(this._ensureTimer);
-          this._ensureTimer = null;
-        }
-        if (this._devWatchTimer) {
-          clearInterval(this._devWatchTimer);
-          this._devWatchTimer = null;
-        }
-      }, 120000);
     },
 
     onMainWindowLoad(win) {},
@@ -286,10 +219,6 @@
         if (this._ensureTimer) {
           clearInterval(this._ensureTimer);
           this._ensureTimer = null;
-        }
-        if (this._devWatchTimer) {
-          clearInterval(this._devWatchTimer);
-          this._devWatchTimer = null;
         }
         if (this._toolbarHandler) {
           Zotero.Reader.unregisterEventListener("renderToolbar", this._toolbarHandler);

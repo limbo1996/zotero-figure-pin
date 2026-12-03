@@ -82,8 +82,6 @@
       this.panelWidth = 0;
       this.zoom = 1;
       this.errors = [];
-      this.devCrop = null;
-      this.devStatus = null;
       this._instrumentTimer = null;
       this._pointer = null;
       this._destroyed = false;
@@ -112,9 +110,6 @@
       setTimeout(() => this.bodyFont().catch(() => {}), 1500);
       this._instrumentTimer = setInterval(() => this.instrument(), 1200);
       this.instrument();
-      if (CFG.dev) {
-        setTimeout(() => this.devAutoTest(), 2500);
-      }
     }
 
     views() {
@@ -720,12 +715,10 @@
     async pin(pageIndex, rect, caption) {
       this.pinned = { pageIndex, rect, caption };
       this.captionExpanded = false;
-      this.devCrop = null;
       this.ensurePanel();
       this.setLoading();
       const url = await this.renderRegion(pageIndex, rect);
       if (!this.pinned || this.pinned.pageIndex !== pageIndex) return;
-      this.devCrop = url;
       this.setImage(url);
       this.renderCaption(caption, pageIndex);
       this.applyLayout();
@@ -907,42 +900,6 @@
 
     /* ---------------- dev ---------------- */
 
-    async devAutoTest() {
-      try {
-        const view = this.activeView();
-        const app = this.app(view);
-        if (!app || !app.pdfDocument) {
-          this.devStatus = { error: "no pdfDocument", views: this.views().length };
-          return;
-        }
-        const pageIndex = Math.max(0, (app.pdfViewer.currentPageNumber || 1) - 1);
-        const page = await this.analyze(pageIndex);
-        const caps = page.lines.filter((l) => isCaption(l.text));
-        this.devStatus = {
-          views: this.views().length,
-          numPages: app.pdfDocument.numPages,
-          pageIndex,
-          pageSize: [page.width, page.height],
-          lines: page.lines.length,
-          captions: caps.slice(0, 8).map((c) => ({ label: captionLabel(c.text), text: c.text.slice(0, 80) })),
-          errors: this.errors.slice(0, 5),
-        };
-        if (caps.length) {
-          const cap = caps[0];
-          const bodyFs = await this.bodyFont();
-          const block = this.blockAround(page, { x: (cap.x0 + cap.x1) / 2, y: cap.y1 + 20 }, null, bodyFs);
-          this.devStatus.block = block;
-          if (block) {
-            const url = await this.renderRegion(pageIndex, block);
-            this.devCrop = url;
-            this.devStatus.cropLen = url.length;
-          }
-        }
-      } catch (e) {
-        this.devStatus = { error: String(e), errors: this.errors.slice(0, 5) };
-      }
-    }
-
     devClick(pageNumber, fx = 0.5, fy = 0.5) {
       const view = this.activeView();
       if (!view || !view._iframeWindow) return "no view";
@@ -973,16 +930,9 @@
         pinned: this.pinned
           ? { page: this.pinned.pageIndex, rect: this.pinned.rect, label: this.pinned.caption && this.pinned.caption.label }
           : null,
-        dev: this.devStatus,
         errors: this.errors.slice(0, 10),
         log: LOG.slice(-40),
       };
-    }
-
-    takeDevCrop() {
-      const c = this.devCrop;
-      this.devCrop = null;
-      return c;
     }
 
     injectStyle() {
