@@ -461,9 +461,10 @@
           const counts = new Map();
           for (const p of datas) {
             if (!p) continue;
-            const w = p.contentX1 - p.contentX0;
             for (const l of p.lines) {
-              if (l.x1 - l.x0 < w * 0.6) continue;
+              const col = this.column(p, l.x0);
+              const colW = col.x1 - col.x0;
+              if (l.x1 - l.x0 < colW * 0.6) continue;
               if (l.fs < 6.5) continue;
               const k = Math.round(l.fs * 2) / 2;
               counts.set(k, (counts.get(k) || 0) + 1);
@@ -584,24 +585,70 @@
       let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.04;
 
       const colCaps = allCaps.filter((c) => overlapWidth(c.blockX0, c.blockX1, col.x0, col.x1) > 8);
-      let capBlockedAbove = false;
-      let capBlockedBelow = false;
       for (const cap of colCaps) {
         if (cap.blockY1 <= probeY + 1) {
           bottom = Math.max(bottom, cap.blockY1 + 2);
-          capBlockedBelow = true;
         } else if (cap.blockY0 >= probeY - 1) {
           top = Math.min(top, cap.blockY0 - 2);
-          capBlockedAbove = true;
         }
       }
 
-      // If the figure sits at the top/bottom edge of the page, it may span
-      // the full text width even on a two-column page.
-      const atEdge =
-        (above.length === 0 && !capBlockedAbove) || (below.length === 0 && !capBlockedBelow);
-      const x0 = Math.max((atEdge ? page.contentX0 : col.x0) - 4, 0);
-      const x1 = Math.min((atEdge ? page.contentX1 : col.x1) + 4, page.width);
+      const fullW = page.contentX1 - page.contentX0;
+      const isTwoCol = fullW > 80 && colW < fullW * 0.75;
+      let spanFull = !isTwoCol;
+
+      if (isTwoCol && top - bottom >= 26) {
+        const otherX = col.x0 <= page.contentX0 + 8 ? page.contentX1 - 8 : page.contentX0 + 8;
+        const otherCol = this.column(page, otherX);
+        const otherCands = page.lines.filter(
+          (l) =>
+            !inAnyCap(l) &&
+            overlapWidth(l.x0, l.x1, otherCol.x0, otherCol.x1) >= (l.x1 - l.x0) * 0.5 &&
+            this.bodyLike(page, l, otherCol, bodyFs)
+        );
+        const otherBody = otherCands.filter((l) =>
+          otherCands.some((o) => o !== l && Math.abs(o.y0 - l.y0) < Math.max(l.fs, o.fs) * 2.2)
+        );
+        const otherAbove = otherBody.filter((l) => l.y0 >= probeY);
+        const otherBelow = otherBody.filter((l) => l.y1 <= probeY);
+        let otherTop = otherAbove.length
+          ? Math.min.apply(null, otherAbove.map((l) => l.y0)) - 1
+          : page.height * 0.96;
+        let otherBottom = otherBelow.length
+          ? Math.max.apply(null, otherBelow.map((l) => l.y1)) + 1
+          : page.height * 0.04;
+
+        const otherCaps = allCaps.filter(
+          (c) => overlapWidth(c.blockX0, c.blockX1, otherCol.x0, otherCol.x1) > 8
+        );
+        for (const cap of otherCaps) {
+          if (cap.blockY1 <= probeY + 1) {
+            otherBottom = Math.max(otherBottom, cap.blockY1 + 2);
+          } else if (cap.blockY0 >= probeY - 1) {
+            otherTop = Math.min(otherTop, cap.blockY0 - 2);
+          }
+        }
+
+        const sharedTop = Math.min(top, otherTop);
+        const sharedBottom = Math.max(bottom, otherBottom);
+        const sideBySideSeparateCaps =
+          colCaps.some((c) => c.blockX1 <= col.x1 + 10 && Math.abs(c.blockY1 - bottom) < 40) &&
+          otherCaps.some(
+            (c) => c.blockX0 >= otherCol.x0 - 10 && Math.abs(c.blockY1 - otherBottom) < 40
+          );
+
+        if (
+          !sideBySideSeparateCaps &&
+          sharedTop - sharedBottom >= Math.max(36, (top - bottom) * 0.55)
+        ) {
+          spanFull = true;
+          top = sharedTop;
+          bottom = sharedBottom;
+        }
+      }
+
+      const x0 = Math.max((spanFull ? page.contentX0 : col.x0) - 4, 0);
+      const x1 = Math.min((spanFull ? page.contentX1 : col.x1) + 4, page.width);
       if (top - bottom < 26) return null;
       if (x1 - x0 < 40) return null;
       return { x0, y0: bottom, x1, y1: top };

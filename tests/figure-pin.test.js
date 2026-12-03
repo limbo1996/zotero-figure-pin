@@ -842,6 +842,81 @@ test("Task 08: blockAround excludes caption text from crop, separates stacked fi
   assert.ok(bFromCap.y0 > 508 && bFromCap.y1 > 650, "clicking Fig. 1 caption should return Figure 1 graphic box above it");
 });
 
+test("Task 09: expands mid-page cross-column figures to full width while keeping single-column figures in one column", async () => {
+  function makeTwoColItems({ rightColHasTextInMiddle }) {
+    const items = [];
+    // Top two-column body text: Left col x=50..280 (y=600..732), Right col x=320..550 (y=580..732)
+    for (let y = 732; y >= 600; y -= 12) {
+      items.push({ str: "Left top body line filling column width.", width: 230, height: 10, transform: [10, 0, 0, 10, 50, y] });
+    }
+    for (let y = 732; y >= 580; y -= 12) {
+      items.push({ str: "Right top body line filling column width.", width: 230, height: 10, transform: [10, 0, 0, 10, 320, y] });
+    }
+
+    if (rightColHasTextInMiddle) {
+      // Single-column figure in Left (y=360..590), continuous body text in Right (y=320..568)
+      for (let y = 568; y >= 320; y -= 12) {
+        items.push({ str: "Right middle continuous body text line.", width: 230, height: 10, transform: [10, 0, 0, 10, 320, y] });
+      }
+      items.push({ str: "Fig. 3. Single-column figure in left column.", width: 220, height: 8.5, transform: [8.5, 0, 0, 8.5, 50, 340] });
+    } else {
+      // Cross-column wide figure spanning x=50..550 in middle (y=360..570), wide caption at y=340
+      items.push({ str: "Fig. 3. Full-width pipeline figure spanning across both columns in middle of page.", width: 490, height: 8.5, transform: [8.5, 0, 0, 8.5, 50, 340] });
+    }
+
+    // Bottom two-column body text: Left & Right cols (y=120..300)
+    for (let y = 300; y >= 120; y -= 12) {
+      items.push({ str: "Left bottom body line filling column width.", width: 230, height: 10, transform: [10, 0, 0, 10, 50, y] });
+      items.push({ str: "Right bottom body line filling column width.", width: 230, height: 10, transform: [10, 0, 0, 10, 320, y] });
+    }
+    return items;
+  }
+
+  // Case A: Mid-page cross-column figure
+  const wideEnv = createReaderEnv({
+    pdfDocument: {
+      numPages: 1,
+      async getPage() {
+        return {
+          getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+          getTextContent: async () => ({ items: makeTwoColItems({ rightColHasTextInMiddle: false }) }),
+        };
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  const wideFp = wideEnv.win.__figurePin;
+  const widePage = await wideFp.analyze(0);
+  const wideBodyFs = await wideFp.bodyFont();
+
+  const wideBlock = wideFp.blockAround(widePage, { x: 150, y: 460 }, null, wideBodyFs);
+  assert.ok(wideBlock, "mid-page wide figure block should be found");
+  assert.ok(wideBlock.x0 <= 50 && wideBlock.x1 >= 550, `mid-page wide figure must span full width (got ${wideBlock.x0}..${wideBlock.x1})`);
+  assert.ok(wideBlock.y1 < 586, `wide figure top (${wideBlock.y1}) must respect lower right-column text at base=588 (vs left base=600)`);
+
+  // Case B: Single-column figure in Left column with continuous text in Right column
+  const singleEnv = createReaderEnv({
+    pdfDocument: {
+      numPages: 1,
+      async getPage() {
+        return {
+          getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+          getTextContent: async () => ({ items: makeTwoColItems({ rightColHasTextInMiddle: true }) }),
+        };
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  const singleFp = singleEnv.win.__figurePin;
+  const singlePage = await singleFp.analyze(0);
+  const singleBodyFs = await singleFp.bodyFont();
+
+  const singleBlock = singleFp.blockAround(singlePage, { x: 150, y: 460 }, null, singleBodyFs);
+  assert.ok(singleBlock, "single-column figure block should be found");
+  assert.ok(singleBlock.x1 < 300, `single-column figure must stay in left column (got x1=${singleBlock.x1})`);
+});
+
+
 
 
 
