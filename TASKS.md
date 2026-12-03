@@ -144,7 +144,7 @@
 
 ---
 
-### [ ] Task 12：窗口缩放自适应、深色模式适配与精准跳回图坐标
+### [x] Task 12：窗口缩放自适应、深色模式适配与精准跳回图坐标
 
 - **涉及文件**：`content/reader.js`（`init`、`applyLayout`、`injectStyle`、`jumpToPinned`）
 - **问题描述**：

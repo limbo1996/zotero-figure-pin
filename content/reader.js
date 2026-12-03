@@ -700,12 +700,12 @@
       let bestScore = Infinity;
       for (const c of caps) {
         if (overlapWidth(c.blockX0, c.blockX1, block.x0 - 12, block.x1 + 12) <= 0) continue;
-        const d =
-          c.blockY1 < block.y0
-            ? block.y0 - c.blockY1
-            : c.blockY0 > block.y1
-            ? c.blockY0 - block.y1
-            : 0;
+        let d = 0;
+        if (c.blockY1 < block.y0) {
+          d = block.y0 - c.blockY1;
+        } else if (c.blockY0 > block.y1) {
+          d = c.blockY0 - block.y1;
+        }
         if (d > 160) continue;
         const natural =
           c.kind === "table" ? c.blockY0 >= block.y1 - 8 : c.blockY1 <= block.y0 + 8;
@@ -1010,8 +1010,8 @@
         const startW = this.currentWidth();
         const move = (ev) => {
           const dx = startX - ev.clientX;
-          const w = Math.max(280, Math.min(this.doc.documentElement.clientWidth * 0.75, startW + dx));
-          this.panelWidth = Math.round(w);
+          const maxW = Math.max(280, Math.round(this.doc.documentElement.clientWidth * 0.6));
+          this.panelWidth = Math.round(Math.max(280, Math.min(maxW, startW + dx)));
           this.applyLayout();
         };
         const up = () => {
@@ -1019,16 +1019,17 @@
           win.removeEventListener("pointerup", up, true);
         };
         const win = this.doc.defaultView;
-        win.addEventListener("pointermove", move, true);
-        win.addEventListener("pointerup", up, true);
+        win.addEventListener("pointermove", move, { capture: true, signal: this._ac.signal });
+        win.addEventListener("pointerup", up, { capture: true, signal: this._ac.signal });
       });
       return p;
     }
 
     currentWidth() {
-      if (this.panelWidth) return this.panelWidth;
-      const w = Math.round(this.doc.documentElement.clientWidth * 0.4);
-      return Math.max(300, Math.min(w, 720));
+      const clientW = (this.doc.documentElement && this.doc.documentElement.clientWidth) || 900;
+      const maxW = Math.max(280, Math.round(clientW * 0.6));
+      const desired = this.panelWidth || Math.max(300, Math.min(Math.round(clientW * 0.4), 720));
+      return Math.max(280, Math.min(desired, maxW));
     }
 
     applyLayout() {
@@ -1097,8 +1098,21 @@
 
     jumpToPinned() {
       if (!this.pinned) return;
+      const { pageIndex, rect } = this.pinned;
       try {
-        this.reader.navigate({ pageIndex: this.pinned.pageIndex });
+        const app = this.app(this.activeView());
+        if (app && app.pdfViewer && typeof app.pdfViewer.scrollPageIntoView === "function" && rect) {
+          app.pdfViewer.scrollPageIntoView({
+            pageNumber: pageIndex + 1,
+            destArray: [null, { name: "XYZ" }, rect.x0, rect.y1 + 20, null],
+          });
+          return;
+        }
+      } catch (e) {
+        log("scrollPageIntoView failed " + e);
+      }
+      try {
+        this.reader.navigate({ pageIndex });
       } catch (e) {
         log("navigate failed " + e);
       }
@@ -1147,6 +1161,15 @@
           }
         },
         { capture: true, signal: this._ac.signal }
+      );
+      window.addEventListener(
+        "resize",
+        () => {
+          if (this.panel && this.panel.isConnected) {
+            this.applyLayout();
+          }
+        },
+        { signal: this._ac.signal }
       );
     }
 
@@ -1204,8 +1227,8 @@
 .figurepin-panel .fp-btn{border:0;background:transparent;color:var(--fill-secondary,#555);width:24px;height:24px;
   border-radius:4px;cursor:pointer;font-size:14px;line-height:1;display:flex;align-items:center;justify-content:center;}
 .figurepin-panel .fp-btn:hover{background:var(--fill-quinary,rgba(0,0,0,.08));}
-.figurepin-panel .fp-canvas-wrap{flex:1;overflow:auto;background:#fff;padding:10px;}
-.figurepin-panel .fp-img{display:block;margin:0 auto;max-width:none;height:auto;box-shadow:0 0 0 1px rgba(0,0,0,.06);}
+.figurepin-panel .fp-canvas-wrap{flex:1;overflow:auto;background:var(--material-background,#f5f5f5);padding:10px;}
+.figurepin-panel .fp-img{display:block;margin:0 auto;max-width:none;height:auto;background:#fff;border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.08);}
 .figurepin-panel .fp-caption{flex:none;max-height:38%;overflow:auto;padding:10px 12px;font-size:12.5px;line-height:1.6;
   border-top:1px solid var(--material-panedivider,rgba(0,0,0,.1));white-space:pre-wrap;}
 .figurepin-panel .fp-caption-text{color:var(--fill-primary,#222);}

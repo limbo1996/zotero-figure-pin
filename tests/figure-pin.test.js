@@ -1033,6 +1033,46 @@ test("Task 11: avoids justify-content:center overflow clipping and supports Ctrl
   assert.ok(fp.zoom < afterIn, "Cmd + wheel down must zoom out");
 });
 
+test("Task 12: clamps panel width on window resize, adapts canvas-wrap to dark mode, and jumps to exact XYZ coordinates", async () => {
+  const rEnv = createReaderEnv();
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  // 1) Dark mode CSS variable check
+  const styleEl = rEnv.doc.getElementById("figurepin-style");
+  const wrapRule = (styleEl.textContent.match(/\.fp-canvas-wrap\{[^}]+\}/) || [""])[0];
+  assert.equal(
+    wrapRule.includes("var(--material-background"),
+    true,
+    ".fp-canvas-wrap should use Zotero theme variable instead of hardcoded #fff"
+  );
+
+  // 2) Window resize clamping
+  fp.ensurePanel();
+  fp.panelWidth = 680;
+  fp.applyLayout();
+  assert.equal(fp.panel.style.width, "680px");
+
+  // Shrink window to 650px -> max 60% = 390px
+  rEnv.doc.documentElement.clientWidth = 650;
+  rEnv.win.dispatchEvent({ type: "resize" });
+  assert.equal(fp.panel.style.width, "390px", "panel width must clamp to 60% of narrow window on resize");
+  assert.equal(rEnv.doc.getElementById("split-view").style.insetInlineEnd, "390px");
+
+  // 3) Exact XYZ jump in jumpToPinned()
+  fp.pinned = {
+    pageIndex: 4,
+    rect: { x0: 72, y0: 300, x1: 420, y1: 540 },
+    caption: { label: "Fig. 5" },
+  };
+  fp.jumpToPinned();
+  assert.equal(rEnv.pdfViewer.scrollPageIntoViewCalls.length, 1, "should invoke pdfViewer.scrollPageIntoView");
+  const call = rEnv.pdfViewer.scrollPageIntoViewCalls[0];
+  assert.equal(call.pageNumber, 5);
+  assert.deepEqual(JSON.parse(JSON.stringify(call.destArray)), [null, { name: "XYZ" }, 72, 560, null]);
+});
+
+
 
 
 
