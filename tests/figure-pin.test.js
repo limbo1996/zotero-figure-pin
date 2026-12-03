@@ -499,5 +499,107 @@ test("Task 04: rapid consecutive pins on the same page keep the latest figure in
   assert.equal(fp.panel.querySelector(".fp-badge").textContent, "Fig. 2");
 });
 
+test("Task 05: renderCache (max 8) and pageCache (max 30) enforce LRU limits and zero out temporary canvases", async () => {
+  const createdCanvases = [];
+  const pdfDocument = {
+    numPages: 40,
+    async getPage() {
+      return {
+        getViewport({ scale }) {
+          return {
+            width: 600 * scale,
+            height: 800 * scale,
+            convertToViewportPoint(x, y) {
+              return [x * scale, (800 - y) * scale];
+            },
+          };
+        },
+        async getTextContent() {
+          return {
+            items: [
+              { str: "Body text line here", width: 300, height: 10, transform: [10, 0, 0, 10, 72, 700] },
+            ],
+          };
+        },
+        render() {
+          return { promise: Promise.resolve() };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({ pdfDocument });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  // Hook viewDoc.createElement('canvas') to inspect canvas lifecycle
+  const origCreate = rEnv.viewDoc.createElement;
+  rEnv.viewDoc.createElement = (tag) => {
+    if (tag === "canvas") {
+      const c = {
+        width: 0,
+        height: 0,
+        getContext() {
+          return {
+            fillStyle: "",
+            fillRect() {},
+            drawImage() {},
+            getImageData(_x, _y, w, h) {
+              // Non-white pixel block in center
+              const data = new Uint8ClampedArray(w * h * 4).fill(255);
+              if (w > 20 && h > 20) {
+                for (let py = 5; py < Math.min(h - 5, 50); py++) {
+                  for (let px = 5; px < Math.min(w - 5, 80); px++) {
+                    const idx = (py * w + px) * 4;
+                    data[idx] = 20;
+                    data[idx + 1] = 20;
+                    data[idx + 2] = 20;
+                  }
+                }
+              }
+              return { data };
+            },
+          };
+        },
+        toDataURL() {
+          return "data:image/png;base64,MOCK_" + createdCanvases.length;
+        },
+      };
+      createdCanvases.push(c);
+      return c;
+    }
+    return origCreate(tag);
+  };
+
+  // Analyze 35 pages -> pageCache must cap at 30
+  for (let i = 0; i < 35; i++) {
+    await fp.analyze(i);
+  }
+  assert.equal(fp.pageCache.size, 30, "pageCache must cap at 30 entries");
+  assert.equal(fp.pageCache.has(0), false, "oldest page should be evicted");
+  assert.equal(fp.pageCache.has(34), true, "newest page should be kept");
+
+  // Render 10 distinct regions -> renderCache must cap at 8, with LRU promotion on hit
+  await fp.renderRegion(0, { x0: 50, y0: 100, x1: 250, y1: 300 }); // key 0
+  for (let i = 1; i <= 7; i++) {
+    await fp.renderRegion(i, { x0: 50, y0: 100, x1: 250, y1: 300 });
+  }
+  // Touch key 0 so it becomes MRU, then add 2 more (8 and 9) -> key 1 & 2 evicted, key 0 survives!
+  await fp.renderRegion(0, { x0: 50, y0: 100, x1: 250, y1: 300 });
+  await fp.renderRegion(8, { x0: 50, y0: 100, x1: 250, y1: 300 });
+  await fp.renderRegion(9, { x0: 50, y0: 100, x1: 250, y1: 300 });
+
+  assert.equal(fp.renderCache.size, 8, "renderCache must cap at 8 entries");
+  assert.equal(fp.renderCache.has("0:50:100:250:300"), true, "recently accessed key 0 should survive LRU eviction");
+  assert.equal(fp.renderCache.has("1:50:100:250:300"), false, "least recently used key 1 should be evicted");
+
+  assert.ok(createdCanvases.length > 0, "offscreen canvases were created");
+  for (const c of createdCanvases) {
+    assert.equal(c.width, 0, "temporary canvas width must be zeroed after renderRegion");
+    assert.equal(c.height, 0, "temporary canvas height must be zeroed after renderRegion");
+  }
+});
+
+
 
 

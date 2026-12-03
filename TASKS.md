@@ -61,7 +61,7 @@
 
 ---
 
-### [ ] Task 05：限制缓存容量上限（LRU）并主动释放离屏 Canvas 内存
+### [x] Task 05：限制缓存容量上限（LRU）并主动释放离屏 Canvas 内存
 
 - **涉及文件**：`content/reader.js`（`analyze`、`renderRegion`）
 - **问题描述**：`renderCache` 无上限保存数 MB 级的 PNG DataURL 字符串，`pageCache` 亦无上限；`renderRegion()` 创建的临时 `canvas`、`crop`、`t2` 用完未将宽高置零，长篇多图 PDF 连续点击会造成内存持续堆积。

@@ -66,6 +66,25 @@
     return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
   }
 
+  const MAX_PAGE_CACHE = 30;
+  const MAX_RENDER_CACHE = 8;
+
+  function lruGet(map, key) {
+    if (!map.has(key)) return undefined;
+    const val = map.get(key);
+    map.delete(key);
+    map.set(key, val);
+    return val;
+  }
+
+  function lruSet(map, key, val, max) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    while (map.size > max) {
+      map.delete(map.keys().next().value);
+    }
+  }
+
   /* ------------------------------------------------------------------ */
   /* FigurePin                                                           */
   /* ------------------------------------------------------------------ */
@@ -294,7 +313,8 @@
     /* ---------------- page analysis ---------------- */
 
     async analyze(pageIndex) {
-      if (this.pageCache.has(pageIndex)) return this.pageCache.get(pageIndex);
+      const cached = lruGet(this.pageCache, pageIndex);
+      if (cached !== undefined) return cached;
       const doc = this.pdfDocument();
       if (!doc) return null;
       const page = await doc.getPage(pageIndex + 1);
@@ -384,7 +404,7 @@
         contentY0: ys0,
         contentY1: ys1,
       };
-      this.pageCache.set(pageIndex, data);
+      lruSet(this.pageCache, pageIndex, data, MAX_PAGE_CACHE);
       return data;
     }
 
@@ -624,93 +644,105 @@
       const key = [pageIndex, rect.x0, rect.y0, rect.x1, rect.y1]
         .map((v) => Math.round(v * 10) / 10)
         .join(":");
-      if (this.renderCache.has(key)) return this.renderCache.get(key);
+      const cached = lruGet(this.renderCache, key);
+      if (cached !== undefined) return cached;
 
-      const doc = this.pdfDocument();
-      const page = await doc.getPage(pageIndex + 1);
-      // Render in the PDF viewer's own document so embedded fonts resolve correctly
-      let targetDoc = this.doc;
-      for (const view of this.views()) {
-        const app = this.app(view);
-        if (app && app.pdfDocument === doc && view._iframeWindow && view._iframeWindow.document) {
-          targetDoc = view._iframeWindow.document;
-          break;
-        }
-      }
-      const rw = rect.x1 - rect.x0;
-      const rh = rect.y1 - rect.y0;
-      let scale = Math.min(3, Math.max(1.6, 1500 / Math.max(1, rw)));
-      const area = (page.getViewport({ scale: 1 }).width * scale) * (page.getViewport({ scale: 1 }).height * scale);
-      if (area > 26e6) scale = Math.max(1.2, Math.sqrt((26e6) / (area / (scale * scale))));
-
-      const vp = page.getViewport({ scale });
-      const canvas = targetDoc.createElement("canvas");
-      canvas.width = Math.max(1, Math.ceil(vp.width));
-      canvas.height = Math.max(1, Math.ceil(vp.height));
-      const ctx = canvas.getContext("2d", { alpha: false });
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-
-      const [ax, ay] = vp.convertToViewportPoint(rect.x0, rect.y1);
-      const [bx, by] = vp.convertToViewportPoint(rect.x1, rect.y0);
-      const sx = Math.max(0, Math.min(ax, bx));
-      const sy = Math.max(0, Math.min(ay, by));
-      const sw = Math.min(canvas.width - sx, Math.abs(bx - ax));
-      const sh = Math.min(canvas.height - sy, Math.abs(by - ay));
-
-      const crop = targetDoc.createElement("canvas");
-      crop.width = Math.max(1, Math.floor(sw));
-      crop.height = Math.max(1, Math.floor(sh));
-      const cctx = crop.getContext("2d", { alpha: false });
-      cctx.fillStyle = "#ffffff";
-      cctx.fillRect(0, 0, crop.width, crop.height);
-      cctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, crop.width, crop.height);
-
-      // trim near-white margins
-      let trimmed = crop;
+      const tempCanvases = [];
       try {
-        const img = cctx.getImageData(0, 0, crop.width, crop.height);
-        const d = img.data;
-        const W = crop.width;
-        const H = crop.height;
-        let minX = W;
-        let minY = H;
-        let maxX = -1;
-        let maxY = -1;
-        for (let y = 0; y < H; y += 1) {
-          for (let x = 0; x < W; x += 1) {
-            const i = (y * W + x) * 4;
-            if (d[i] < 246 || d[i + 1] < 246 || d[i + 2] < 246) {
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
-            }
+        const doc = this.pdfDocument();
+        const page = await doc.getPage(pageIndex + 1);
+        // Render in the PDF viewer's own document so embedded fonts resolve correctly
+        let targetDoc = this.doc;
+        for (const view of this.views()) {
+          const app = this.app(view);
+          if (app && app.pdfDocument === doc && view._iframeWindow && view._iframeWindow.document) {
+            targetDoc = view._iframeWindow.document;
+            break;
           }
         }
-        if (maxX > minX && maxY > minY) {
-          const pad = 6;
-          const tx = Math.max(0, minX - pad);
-          const ty = Math.max(0, minY - pad);
-          const tw = Math.min(W - tx, maxX - minX + 1 + pad * 2);
-          const th = Math.min(H - ty, maxY - minY + 1 + pad * 2);
-          const t2 = targetDoc.createElement("canvas");
-          t2.width = tw;
-          t2.height = th;
-          const c2 = t2.getContext("2d", { alpha: false });
-          c2.fillStyle = "#ffffff";
-          c2.fillRect(0, 0, tw, th);
-          c2.drawImage(crop, tx, ty, tw, th, 0, 0, tw, th);
-          trimmed = t2;
-        }
-      } catch (e) {
-        log("trim failed " + e);
-      }
+        const rw = rect.x1 - rect.x0;
+        let scale = Math.min(3, Math.max(1.6, 1500 / Math.max(1, rw)));
+        const baseVp = page.getViewport({ scale: 1 });
+        const area = baseVp.width * scale * (baseVp.height * scale);
+        if (area > 26e6) scale = Math.max(1.2, Math.sqrt(26e6 / (baseVp.width * baseVp.height)));
 
-      const url = trimmed.toDataURL("image/png");
-      this.renderCache.set(key, url);
-      return url;
+        const vp = page.getViewport({ scale });
+        const canvas = targetDoc.createElement("canvas");
+        tempCanvases.push(canvas);
+        canvas.width = Math.max(1, Math.ceil(vp.width));
+        canvas.height = Math.max(1, Math.ceil(vp.height));
+        const ctx = canvas.getContext("2d", { alpha: false });
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+        const [ax, ay] = vp.convertToViewportPoint(rect.x0, rect.y1);
+        const [bx, by] = vp.convertToViewportPoint(rect.x1, rect.y0);
+        const sx = Math.max(0, Math.min(ax, bx));
+        const sy = Math.max(0, Math.min(ay, by));
+        const sw = Math.min(canvas.width - sx, Math.abs(bx - ax));
+        const sh = Math.min(canvas.height - sy, Math.abs(by - ay));
+
+        const crop = targetDoc.createElement("canvas");
+        tempCanvases.push(crop);
+        crop.width = Math.max(1, Math.floor(sw));
+        crop.height = Math.max(1, Math.floor(sh));
+        const cctx = crop.getContext("2d", { alpha: false });
+        cctx.fillStyle = "#ffffff";
+        cctx.fillRect(0, 0, crop.width, crop.height);
+        cctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, crop.width, crop.height);
+
+        // trim near-white margins
+        let trimmed = crop;
+        try {
+          const img = cctx.getImageData(0, 0, crop.width, crop.height);
+          const d = img.data;
+          const W = crop.width;
+          const H = crop.height;
+          let minX = W;
+          let minY = H;
+          let maxX = -1;
+          let maxY = -1;
+          for (let y = 0; y < H; y += 1) {
+            for (let x = 0; x < W; x += 1) {
+              const i = (y * W + x) * 4;
+              if (d[i] < 246 || d[i + 1] < 246 || d[i + 2] < 246) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+          if (maxX > minX && maxY > minY) {
+            const pad = 6;
+            const tx = Math.max(0, minX - pad);
+            const ty = Math.max(0, minY - pad);
+            const tw = Math.min(W - tx, maxX - minX + 1 + pad * 2);
+            const th = Math.min(H - ty, maxY - minY + 1 + pad * 2);
+            const t2 = targetDoc.createElement("canvas");
+            tempCanvases.push(t2);
+            t2.width = tw;
+            t2.height = th;
+            const c2 = t2.getContext("2d", { alpha: false });
+            c2.fillStyle = "#ffffff";
+            c2.fillRect(0, 0, tw, th);
+            c2.drawImage(crop, tx, ty, tw, th, 0, 0, tw, th);
+            trimmed = t2;
+          }
+        } catch (e) {
+          log("trim failed " + e);
+        }
+
+        const url = trimmed.toDataURL("image/png");
+        lruSet(this.renderCache, key, url, MAX_RENDER_CACHE);
+        return url;
+      } finally {
+        for (const c of tempCanvases) {
+          c.width = 0;
+          c.height = 0;
+        }
+      }
     }
 
     /* ---------------- pinning / panel ---------------- */
