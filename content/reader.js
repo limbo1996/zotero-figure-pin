@@ -209,6 +209,18 @@
           log("click bail: no target");
           return;
         }
+        if (
+          target.closest(
+            "a, .annotationLayer a, .linkAnnotation, .annotationPopup, .popupWrapper, .annotationLayer .annotation"
+          )
+        ) {
+          return;
+        }
+        const win = view && view._iframeWindow;
+        const sel = win && win.getSelection ? win.getSelection() : null;
+        if (sel && !sel.isCollapsed && String(sel.toString()).trim().length > 0) {
+          return;
+        }
         const pageEl = target.closest(".page");
         if (!pageEl) {
           log("click bail: no page (target=" + (target.className || target.tagName) + ")");
@@ -269,7 +281,6 @@
               Math.round(rect ? rect.height : -1) +
               " x=" +
               Math.round(point.x) +
-              Math.round(point.x) +
               " y=" +
               Math.round(point.y) +
               " content=" +
@@ -287,8 +298,13 @@
         );
 
         const bodyFs = await this.bodyFont();
-        if (isTextClick && line && this.bodyLike(page, line, this.column(page, point.x), bodyFs)) {
-          return; // normal body-text click: leave selection alone
+        if (isTextClick && line && !isCaption(line.text)) {
+          if (line.fs > bodyFs * 1.18) {
+            return; // section or paper heading
+          }
+          if (this.bodyLike(page, line, this.column(page, point.x), bodyFs)) {
+            return; // normal body-text click: leave selection alone
+          }
         }
 
         const block = this.blockAround(page, point, line, bodyFs);
@@ -692,8 +708,9 @@
         cctx.fillRect(0, 0, crop.width, crop.height);
         cctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, crop.width, crop.height);
 
-        // trim near-white margins
+        // trim near-white margins and reject blank/trivial crops
         let trimmed = crop;
+        let validCrop = true;
         try {
           const img = cctx.getImageData(0, 0, crop.width, crop.height);
           const d = img.data;
@@ -703,10 +720,12 @@
           let minY = H;
           let maxX = -1;
           let maxY = -1;
+          let inkPixels = 0;
           for (let y = 0; y < H; y += 1) {
             for (let x = 0; x < W; x += 1) {
               const i = (y * W + x) * 4;
               if (d[i] < 246 || d[i + 1] < 246 || d[i + 2] < 246) {
+                inkPixels += 1;
                 if (x < minX) minX = x;
                 if (x > maxX) maxX = x;
                 if (y < minY) minY = y;
@@ -714,12 +733,16 @@
               }
             }
           }
-          if (maxX > minX && maxY > minY) {
+          const contentW = maxX - minX + 1;
+          const contentH = maxY - minY + 1;
+          if (maxX <= minX || maxY <= minY || contentH < 36 || contentW < 48 || inkPixels < 100) {
+            validCrop = false;
+          } else {
             const pad = 6;
             const tx = Math.max(0, minX - pad);
             const ty = Math.max(0, minY - pad);
-            const tw = Math.min(W - tx, maxX - minX + 1 + pad * 2);
-            const th = Math.min(H - ty, maxY - minY + 1 + pad * 2);
+            const tw = Math.min(W - tx, contentW + pad * 2);
+            const th = Math.min(H - ty, contentH + pad * 2);
             const t2 = targetDoc.createElement("canvas");
             tempCanvases.push(t2);
             t2.width = tw;
@@ -732,6 +755,11 @@
           }
         } catch (e) {
           log("trim failed " + e);
+        }
+
+        if (!validCrop) {
+          lruSet(this.renderCache, key, null, MAX_RENDER_CACHE);
+          return null;
         }
 
         const url = trimmed.toDataURL("image/png");
@@ -749,12 +777,20 @@
 
     async pin(pageIndex, rect, caption) {
       const seq = ++this._pinSeq;
+      if (this.panel && this.panel.isConnected) {
+        this.setLoading();
+      }
+      const url = await this.renderRegion(pageIndex, rect);
+      if (seq !== this._pinSeq) return;
+      if (!url) {
+        if (this.panel && this.panel.isConnected && this.pinned) {
+          this.renderCaption(this.pinned.caption, this.pinned.pageIndex);
+        }
+        return;
+      }
       this.pinned = { pageIndex, rect, caption };
       this.captionExpanded = false;
       this.ensurePanel();
-      this.setLoading();
-      const url = await this.renderRegion(pageIndex, rect);
-      if (seq !== this._pinSeq || !this.pinned) return;
       this.setImage(url);
       this.renderCaption(caption, pageIndex);
       this.applyLayout();

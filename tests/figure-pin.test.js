@@ -600,6 +600,143 @@ test("Task 05: renderCache (max 8) and pageCache (max 30) enforce LRU limits and
   }
 });
 
+test("Task 06: ignores clicks on links, active selections, section headings, and blank whitespace crops", async () => {
+  let selectionText = "";
+  const pdfDocument = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport({ scale }) {
+          return {
+            width: 600 * scale,
+            height: 800 * scale,
+            convertToViewportPoint(x, y) {
+              return [x * scale, (800 - y) * scale];
+            },
+          };
+        },
+        async getTextContent() {
+          return {
+            items: [
+              // Large section heading at y=680 (fs=16 vs bodyFs=10)
+              { str: "1. Introduction", width: 140, height: 16, transform: [16, 0, 0, 16, 72, 680] },
+              // Body paragraph lines establishing contentX0=72..contentX1=528 and bodyFs=10
+              { str: "Body line one that spans across the column width nicely.", width: 456, height: 10, transform: [10, 0, 0, 10, 72, 620] },
+              { str: "Body line two that spans across the column width nicely.", width: 456, height: 10, transform: [10, 0, 0, 10, 72, 606] },
+              { str: "Body line three that spans across the column width nicely.", width: 456, height: 10, transform: [10, 0, 0, 10, 72, 200] },
+              { str: "Body line four that spans across the column width nicely.", width: 456, height: 10, transform: [10, 0, 0, 10, 72, 186] },
+            ],
+          };
+        },
+        render() {
+          return { promise: Promise.resolve() };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({
+    pdfDocument,
+    getSelection: () => ({
+      isCollapsed: selectionText.length === 0,
+      toString: () => selectionText,
+    }),
+  });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  // Mock page element & canvas for click coordinate mapping (1:1 scale 600x800)
+  const canvasEl = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 800 }),
+  };
+  const pageEl = {
+    dataset: { pageNumber: "1" },
+    querySelector: (sel) => (sel.includes("canvas") ? canvasEl : null),
+  };
+
+  let pinCalled = 0;
+  const origPin = fp.pin.bind(fp);
+  fp.pin = async (...args) => {
+    pinCalled++;
+    return origPin(...args);
+  };
+
+  // 1) Click on a PDF link annotation -> must bail
+  await fp.onClick(rEnv.view, {
+    button: 0,
+    defaultPrevented: false,
+    clientX: 300,
+    clientY: 400,
+    target: {
+      closest(sel) {
+        if (sel === ".page") return pageEl;
+        if (sel.includes("linkAnnotation") || sel.includes("a")) return {};
+        return null;
+      },
+    },
+  });
+  assert.equal(pinCalled, 0, "clicking a link annotation must not trigger pin");
+
+  // 2) Click while clearing a non-empty text selection -> must bail
+  selectionText = "selected sentence";
+  await fp.onClick(rEnv.view, {
+    button: 0,
+    defaultPrevented: false,
+    clientX: 300,
+    clientY: 400,
+    target: {
+      closest(sel) {
+        if (sel === ".page") return pageEl;
+        return null;
+      },
+    },
+  });
+  assert.equal(pinCalled, 0, "clicking to clear active text selection must not trigger pin");
+  selectionText = "";
+
+  // 3) Click on a large section heading in textLayer (y=684 in PDF -> clientY = 800 - 684 = 116, x=120) -> must bail
+  await fp.onClick(rEnv.view, {
+    button: 0,
+    defaultPrevented: false,
+    clientX: 120,
+    clientY: 116,
+    target: {
+      closest(sel) {
+        if (sel === ".page") return pageEl;
+        if (sel === ".textLayer") return {};
+        return null;
+      },
+    },
+  });
+  assert.equal(pinCalled, 0, "clicking a large section heading must not trigger pin");
+
+  // 4) Blank / pure-white region in renderRegion -> returns null and does NOT open panel
+  rEnv.viewDoc.createElement = (tag) => {
+    if (tag === "canvas") {
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillStyle: "",
+          fillRect() {},
+          drawImage() {},
+          // Pure white pixels everywhere
+          getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+        }),
+        toDataURL: () => "data:image/png;base64,BLANK",
+      };
+    }
+    return rEnv.makeEl(tag);
+  };
+
+  const blankUrl = await fp.renderRegion(0, { x0: 100, y0: 300, x1: 400, y1: 500 });
+  assert.equal(blankUrl, null, "pure-white crop must return null");
+
+  await origPin(0, { x0: 100, y0: 300, x1: 400, y1: 500 }, null);
+  assert.equal(fp.panel, null, "pin() must not open panel when crop is blank/null");
+});
+
+
 
 
 
