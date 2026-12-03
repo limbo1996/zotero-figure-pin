@@ -1,6 +1,6 @@
 # Figure Pin — Zotero 图表对照阅读插件
 
-> 版本：0.1.20　｜　目标平台：Zotero 7 / 8 / 9 / 10（本机验证于 Zotero 10.0.9 / macOS）
+> 版本：0.2.0　｜　目标平台：Zotero 7 / 8 / 9 / 10（本机验证于 Zotero 10.0.9 / macOS）
 > 源码目录：`/Users/limbo/Project/MyAgent/zotero-figure-pin`
 
 ---
@@ -286,9 +286,9 @@ const canvas = targetDoc.createElement('canvas');
 
 ```bash
 cd /Users/limbo/Project/MyAgent/zotero-figure-pin
-node --check bootstrap.js && node --check content/main.js && node --check content/reader.js
-rm -f ../figure-pin.xpi
-zip -q -r ../figure-pin.xpi . -x ".*"
+node --test tests/figure-pin.test.js
+rm -f figure-pin.xpi
+zip -q -r figure-pin.xpi bootstrap.js manifest.json content -x "*/.*"
 ```
 
 ### 安装
