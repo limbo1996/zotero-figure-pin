@@ -61,7 +61,7 @@
         for (let reader of Zotero.Reader._readers || []) {
           this.attach(reader);
         }
-        if (tries > 40) {
+        if (tries >= 15) {
           clearInterval(this._ensureTimer);
           this._ensureTimer = null;
         }
@@ -97,34 +97,51 @@
       }
     },
 
+    _ensureToolbarButton(reader, doc, append) {
+      if (!doc || doc.querySelector(".figurepin-toggle")) {
+        return;
+      }
+      const target =
+        typeof append === "function"
+          ? null
+          : doc.querySelector(".toolbar-custom") ||
+            doc.querySelector(".toolbar-end") ||
+            doc.querySelector(".toolbar");
+      if (!append && !target) {
+        return;
+      }
+      const button = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
+      button.className = "toolbar-button figurepin-toggle";
+      button.title = "Figure Pin: 把图钉在右侧 (点击图中任意图)";
+      button.setAttribute("aria-label", "Figure Pin");
+      button.innerHTML =
+        '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+        '<rect x="1.5" y="2.5" width="7" height="6" rx="1"></rect>' +
+        '<path d="M9.5 5.5h5M9.5 8.5h5M9.5 11.5h3"></path></svg>';
+      button.addEventListener("click", () => {
+        try {
+          const win = (reader._iframeWindow && (reader._iframeWindow.wrappedJSObject || reader._iframeWindow)) || null;
+          if (win && win[INSTANCE_KEY]) {
+            win[INSTANCE_KEY].toggle();
+          } else {
+            this.attach(reader, true);
+          }
+        } catch (e) {
+          this.log("toolbar click failed: " + e);
+        }
+      });
+      if (typeof append === "function") {
+        append(button);
+      } else {
+        target.append(button);
+      }
+      this.log("toolbar button appended");
+    },
+
     _onRenderToolbar({ reader, doc, append }) {
       try {
         this.attach(reader);
-        if (!doc || doc.querySelector(".figurepin-toggle")) {
-          return;
-        }
-        const button = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
-        button.className = "toolbar-button figurepin-toggle";
-        button.title = "Figure Pin: 把图钉在右侧 (点击图中任意图)";
-        button.setAttribute("aria-label", "Figure Pin");
-        button.innerHTML =
-          '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
-          '<rect x="1.5" y="2.5" width="7" height="6" rx="1"></rect>' +
-          '<path d="M9.5 5.5h5M9.5 8.5h5M9.5 11.5h3"></path></svg>';
-        button.addEventListener("click", () => {
-          try {
-            const win = (reader._iframeWindow && (reader._iframeWindow.wrappedJSObject || reader._iframeWindow)) || null;
-            if (win && win[INSTANCE_KEY]) {
-              win[INSTANCE_KEY].toggle();
-            } else {
-              this.attach(reader, true);
-            }
-          } catch (e) {
-            this.log("toolbar click failed: " + e);
-          }
-        });
-        append(button);
-        this.log("toolbar button appended");
+        this._ensureToolbarButton(reader, doc, append);
       } catch (e) {
         this.log("renderToolbar failed: " + e);
       }
@@ -141,6 +158,9 @@
         if (!win) {
           this.log("attach skip: no iframeWindow");
           return;
+        }
+        if (win.document) {
+          this._ensureToolbarButton(reader, win.document);
         }
         const wjs = win.wrappedJSObject || win;
         if (wjs[INSTANCE_KEY]) {

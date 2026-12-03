@@ -39,7 +39,7 @@
 
 ## P1：稳定性、内存与核心版面/防误触改进
 
-### [ ] Task 03：补齐会话恢复标签页的工具栏按钮并解耦巡检定时器
+### [x] Task 03：补齐会话恢复标签页的工具栏按钮并解耦巡检定时器
 
 - **涉及文件**：`content/main.js`（`init`、`_onRenderToolbar`、`attach`、`_startDevReport`）
 - **问题描述**：

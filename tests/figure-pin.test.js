@@ -402,3 +402,39 @@ test("Task 02: shutdown unwraps Xray, removes toolbar button, uses WeakSet, and 
   assert.equal(rEnv.doc.querySelector(".figurepin-toggle"), null, "toolbar button must be removed on shutdown");
 });
 
+test("Task 03: session-restored reader gets toolbar button via attach() even without renderToolbar event", async () => {
+  const env = createChromeEnv({});
+  await env.sandbox.startup(
+    { id: "figure-pin@limbo.local", version: "0.1.20", rootURI: "jar:fake!/" },
+    1
+  );
+  const FP = env.Zotero.FigurePin;
+
+  const rEnv = createReaderEnv();
+  await new Promise((r) => setImmediate(r));
+
+  // Simulate Zotero's #reader-ui .toolbar mounted after initial script injection
+  const fakeReader = {
+    type: "pdf",
+    tabID: "restored-tab-1",
+    _iframeWindow: {
+      document: rEnv.doc,
+      wrappedJSObject: rEnv.win,
+    },
+  };
+
+  // First attach when toolbar does not exist yet
+  FP.attach(fakeReader);
+  assert.equal(rEnv.doc.querySelector(".figurepin-toggle"), null);
+
+  // Toolbar mounts shortly after session restore; subsequent attach() sweep must add button
+  const toolbar = rEnv.makeEl("div");
+  toolbar.className = "toolbar";
+  rEnv.doc.body.append(toolbar);
+
+  FP.attach(fakeReader);
+  const btn = rEnv.doc.querySelector(".figurepin-toggle");
+  assert.ok(btn, "session-restored reader must receive .figurepin-toggle button once .toolbar is present");
+});
+
+
