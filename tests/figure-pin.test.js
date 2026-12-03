@@ -974,6 +974,66 @@ test("Task 10: Table caption stops before multi-column table header and crops fu
   assert.equal(cap.text.includes("ResNet-50"), false, "table caption must not swallow table data cells");
 });
 
+test("Task 11: avoids justify-content:center overflow clipping and supports Ctrl/Cmd + wheel zoom", async () => {
+  const rEnv = createReaderEnv();
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  const styleEl = rEnv.doc.getElementById("figurepin-style");
+  assert.ok(styleEl, "style element must be injected");
+  const wrapRule = (styleEl.textContent.match(/\.fp-canvas-wrap\{[^}]+\}/) || [""])[0];
+  const imgRule = (styleEl.textContent.match(/\.fp-img\{[^}]+\}/) || [""])[0];
+  assert.equal(
+    wrapRule.includes("justify-content:center"),
+    false,
+    ".fp-canvas-wrap must not use justify-content:center which clips left side on zoom > 100%"
+  );
+  assert.equal(imgRule.includes("margin:0 auto"), true, ".fp-img should center safely via margin:0 auto");
+
+  const panel = fp.ensurePanel();
+  const wrap = panel.querySelector(".fp-canvas-wrap");
+  assert.equal(fp.zoom, 1);
+
+  // Normal scroll without Ctrl/Cmd must NOT change zoom or prevent default
+  let prevented = false;
+  wrap.dispatchEvent({
+    type: "wheel",
+    ctrlKey: false,
+    metaKey: false,
+    deltaY: -100,
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(fp.zoom, 1, "unmodified wheel must leave zoom unchanged");
+  assert.equal(prevented, false);
+
+  // Ctrl + wheel up zooms in
+  wrap.dispatchEvent({
+    type: "wheel",
+    ctrlKey: true,
+    metaKey: false,
+    deltaY: -100,
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.ok(fp.zoom > 1, "Ctrl + wheel up must zoom in");
+  assert.equal(prevented, true);
+
+  // Cmd + wheel down zooms out
+  const afterIn = fp.zoom;
+  wrap.dispatchEvent({
+    type: "wheel",
+    ctrlKey: false,
+    metaKey: true,
+    deltaY: 100,
+    preventDefault() {},
+  });
+  assert.ok(fp.zoom < afterIn, "Cmd + wheel down must zoom out");
+});
+
+
 
 
 

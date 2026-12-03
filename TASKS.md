@@ -133,7 +133,7 @@
 
 ---
 
-### [ ] Task 11：修复面板放大 `> 100%` 左侧溢出裁切并支持滚轮缩放
+### [x] Task 11：修复面板放大 `> 100%` 左侧溢出裁切并支持滚轮缩放
 
 - **涉及文件**：`content/reader.js`（`injectStyle`、`ensurePanel`）
 - **问题描述**：`.fp-canvas-wrap` 使用了 `display: flex; justify-content: center; overflow: auto`，当图片放大超过面板宽度（如 `200%`）时，Flex 居中会导致左侧溢出部分无法通过横向滚动条滚到。
