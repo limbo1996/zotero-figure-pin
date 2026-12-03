@@ -177,6 +177,9 @@
         try {
           wjs.__figurepin_config = cfg;
         } catch (e) {}
+        try {
+          Services.scriptloader.loadSubScript(this.rootURI + "content/scanner.js", win, "UTF-8");
+        } catch (e) {}
         Services.scriptloader.loadSubScript(this.rootURI + "content/reader.js", win, "UTF-8");
         this.readers.add(reader);
         this.log("injected reader " + (reader.tabID || "?"));

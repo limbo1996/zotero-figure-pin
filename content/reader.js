@@ -26,21 +26,29 @@
   /* text helpers                                                        */
   /* ------------------------------------------------------------------ */
 
+  function getScanner() {
+    return window.__figurePinScanner || null;
+  }
+
   const CAP_LATIN =
-    /^\s*(?:(?:extended|supplementary|suppl\.?|supporting|appendix)\s+)?(?:fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|box|algorithm)\s*[.．:：]?\s*(?:[0-9]{1,3}|[IVXLC]{1,6})(?:\s*[.\-]\s*[0-9]{1,3})?(?:\s*[a-zA-Z])?\s*(?:[.．:：|]\s*|\s*$)/i;
+    /^\s*(?:(?:extended(?:\s+data)?|supplementary|suppl\.?|supporting|appendix)\s+)?(?:fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|box|algorithm)\s*[.．:：]?\s*(?:[SA]\s*)?(?:[0-9]{1,3}|[IVXLC]{1,6})(?:\s*[.\-]\s*[0-9]{1,3})?(?:\s*[a-zA-Z](?![a-zA-Z]))?\s*(?:[.．:：|]\s*|\s*$)/i;
 
   const CAP_CJK =
     /^\s*(?:附|补充|扩展)?\s*(?:图|表)\s*[.．:：]?\s*(?:[0-9]{1,3}|[一二三四五六七八九十]{1,3})(?:\s*[.\-]\s*[0-9]{1,3})?(?:\s+|[.．:：、，,]|$)/;
 
   function isCaption(text) {
+    const sc = getScanner();
+    if (sc && typeof sc.isCaption === "function") return sc.isCaption(text);
     if (!text || text.length < 2) return false;
     return CAP_LATIN.test(text) || CAP_CJK.test(text);
   }
 
   function captionKind(text) {
+    const sc = getScanner();
+    if (sc && typeof sc.captionKind === "function") return sc.captionKind(text);
     if (!text) return "figure";
     if (
-      /^\s*(?:(?:extended|supplementary|suppl\.?|supporting|appendix)\s+)?tab(?:le)?s?\b/i.test(text) ||
+      /^\s*(?:(?:extended(?:\s+data)?|supplementary|suppl\.?|supporting|appendix)\s+)?tab(?:le)?s?\b/i.test(text) ||
       /^\s*(?:附|补充|扩展)?\s*表/.test(text)
     ) {
       return "table";
@@ -48,12 +56,35 @@
     return "figure";
   }
 
+  function captionCategory(text) {
+    const sc = getScanner();
+    if (sc && typeof sc.captionCategory === "function") return sc.captionCategory(text);
+    if (!text) return "figure";
+    if (
+      /^\s*(?:extended(?:\s+data)?|supplementary|suppl\.?|supporting|appendix)\b/i.test(text) ||
+      /^\s*(?:fig(?:ure)?s?|tab(?:le)?s?)\s*[.．:：]?\s*S\s*[0-9]/i.test(text) ||
+      /^\s*(?:附|补充|扩展)\s*(?:图|表)/.test(text)
+    ) {
+      return "supp";
+    }
+    return captionKind(text);
+  }
+
   function captionLabel(text) {
+    const sc = getScanner();
+    if (sc && typeof sc.captionLabel === "function") return sc.captionLabel(text);
     if (!text) return "";
     let m = text.match(
-      /((?:extended|supplementary|suppl\.?|supporting|appendix)\s+)?(fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|box|algorithm)[\s.．:：]*((?:[0-9]{1,3}(?:\s*[.\-]\s*[0-9]{1,3})?)|[IVXLC]{1,6})(?:\s*([a-zA-Z]))?/i
+      /((?:extended(?:\s+data)?|supplementary|suppl\.?|supporting|appendix)\s+)?(fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|box|algorithm)[\s.．:：]*((?:[SA]\s*)?(?:[0-9]{1,3}(?:\s*[.\-]\s*[0-9]{1,3})?)|[IVXLC]{1,6})(?:\s*([a-zA-Z])(?![a-zA-Z]))?/i
     );
     if (m) {
+      let prefix = "";
+      if (m[1]) {
+        const p = m[1].trim().toLowerCase();
+        if (p.startsWith("ext")) prefix = "Ext. ";
+        else if (p.startsWith("supp")) prefix = "Supp. ";
+        else if (p.startsWith("app")) prefix = "App. ";
+      }
       let word = m[2].toLowerCase();
       let name =
         {
@@ -66,7 +97,7 @@
           tabs: "Table",
           tables: "Table",
         }[word] || m[2];
-      return name + " " + m[3].replace(/\s+/g, "") + (m[4] ? m[4] : "");
+      return prefix + name + " " + m[3].replace(/\s+/g, "") + (m[4] ? m[4] : "");
     }
     m = text.match(/((?:附|补充|扩展)?\s*(?:图|表))\s*[.．:：]?\s*([0-9一二三四五六七八九十]{1,3})/);
     if (m) return m[1].replace(/\s+/g, "") + " " + m[2];
@@ -74,6 +105,8 @@
   }
 
   function overlapWidth(a0, a1, b0, b1) {
+    const sc = getScanner();
+    if (sc && typeof sc.overlapWidth === "function") return sc.overlapWidth(a0, a1, b0, b1);
     return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
   }
 
@@ -106,11 +139,23 @@
       this.doc = window.document;
       this.pageCache = new Map();
       this.renderCache = new Map();
+      this.maxPageCache = MAX_PAGE_CACHE;
+      this.maxRenderCache = MAX_RENDER_CACHE;
       this.boundDocs = new WeakSet();
       this.pinned = null;
       this.panel = null;
       this.panelWidth = 0;
       this.zoom = 1;
+      this.mode = "single";
+      this.galleryItems = [];
+      this.activeFilter = "all";
+      this._galleryScrollTop = 0;
+      this._scanSeq = 0;
+      this._renderQueue = [];
+      this._renderQueueSet = new Set();
+      this._renderRunning = false;
+      this._observer = null;
+      this._cardEntries = new Map();
       this.errors = [];
       this._instrumentTimer = null;
       this._pointer = null;
@@ -347,104 +392,110 @@
       const page = await doc.getPage(pageIndex + 1);
       const vp = page.getViewport({ scale: 1 });
       const tc = await page.getTextContent();
-      const items = [];
-      for (const it of tc.items) {
-        if (!it.str || !it.str.trim() || !it.width) continue;
-        const t = it.transform;
-        if (!t || t.length < 6) continue;
-        if (Math.abs(t[1]) > Math.abs(t[0]) * 0.3) continue; // skip vertical/rotated watermarks
-        const fs = Math.hypot(t[0], t[1]) || it.height || 10;
-        const x0 = t[4];
-        const base = t[5];
-        items.push({
-          str: it.str,
-          x0,
-          x1: x0 + it.width,
-          y0: base - fs * 0.22,
-          y1: base + fs * 0.8,
-          base,
-          fs,
-        });
-      }
-      items.sort((a, b) => b.base - a.base || a.x0 - b.x0);
-      const lines = [];
-      for (const it of items) {
-        const last = lines[lines.length - 1];
-        if (last && Math.abs(last.base - it.base) <= Math.max(1.5, Math.min(last.fs, it.fs) * 0.45)) {
-          last.items.push(it);
-          last.fs = Math.max(last.fs, it.fs);
-        } else {
-          lines.push({ base: it.base, fs: it.fs, items: [it] });
+      const sc = getScanner();
+      let data;
+      if (sc && typeof sc.extractPageData === "function") {
+        data = sc.extractPageData(pageIndex, vp, tc);
+      } else {
+        const items = [];
+        for (const it of tc.items) {
+          if (!it.str || !it.str.trim() || !it.width) continue;
+          const t = it.transform;
+          if (!t || t.length < 6) continue;
+          if (Math.abs(t[1]) > Math.abs(t[0]) * 0.3) continue; // skip vertical/rotated watermarks
+          const fs = Math.hypot(t[0], t[1]) || it.height || 10;
+          const x0 = t[4];
+          const base = t[5];
+          items.push({
+            str: it.str,
+            x0,
+            x1: x0 + it.width,
+            y0: base - fs * 0.22,
+            y1: base + fs * 0.8,
+            base,
+            fs,
+          });
         }
-      }
-      const outLines = [];
-      const pushRun = (run, base, fs) => {
-        if (!run.length) return;
-        const its = run.sort((a, b) => a.x0 - b.x0);
-        let text = "";
-        let prev = null;
-        for (const it of its) {
-          if (prev) {
-            const gap = it.x0 - prev.x1;
-            if (gap > it.fs * 0.28 && !/\s$/.test(text) && !/^\s/.test(it.str)) text += " ";
+        items.sort((a, b) => b.base - a.base || a.x0 - b.x0);
+        const lines = [];
+        for (const it of items) {
+          const last = lines[lines.length - 1];
+          if (last && Math.abs(last.base - it.base) <= Math.max(1.5, Math.min(last.fs, it.fs) * 0.45)) {
+            last.items.push(it);
+            last.fs = Math.max(last.fs, it.fs);
+          } else {
+            lines.push({ base: it.base, fs: it.fs, items: [it] });
           }
-          text += it.str;
-          prev = it;
         }
-        text = text.replace(/\s+/g, " ").trim();
-        if (!text) return;
-        outLines.push({
-          text,
-          x0: Math.min.apply(null, its.map((i) => i.x0)),
-          x1: Math.max.apply(null, its.map((i) => i.x1)),
-          y0: Math.min.apply(null, its.map((i) => i.y0)),
-          y1: Math.max.apply(null, its.map((i) => i.y1)),
-          base,
-          fs,
-        });
-      };
-      for (const l of lines) {
-        const its = l.items.sort((a, b) => a.x0 - b.x0);
-        // Split a baseline into separate lines across column gaps
-        let run = [];
-        for (const it of its) {
-          const prev = run[run.length - 1];
-          if (prev && it.x0 - prev.x1 > Math.max(28, it.fs * 2.4)) {
-            pushRun(run, l.base, l.fs);
-            run = [];
+        const outLines = [];
+        const pushRun = (run, base, fs) => {
+          if (!run.length) return;
+          const its = run.sort((a, b) => a.x0 - b.x0);
+          let text = "";
+          let prev = null;
+          for (const it of its) {
+            if (prev) {
+              const gap = it.x0 - prev.x1;
+              if (gap > Math.min(prev.fs, it.fs) * 0.18 && !/\s$/.test(text) && !/^\s/.test(it.str)) text += " ";
+            }
+            text += it.str;
+            prev = it;
           }
-          run.push(it);
+          text = text.replace(/\s+/g, " ").trim();
+          if (!text) return;
+          outLines.push({
+            text,
+            x0: Math.min.apply(null, its.map((i) => i.x0)),
+            x1: Math.max.apply(null, its.map((i) => i.x1)),
+            y0: Math.min.apply(null, its.map((i) => i.y0)),
+            y1: Math.max.apply(null, its.map((i) => i.y1)),
+            base,
+            fs,
+          });
+        };
+        for (const l of lines) {
+          const its = l.items.sort((a, b) => a.x0 - b.x0);
+          // Split a baseline into separate lines across column gaps
+          let run = [];
+          for (const it of its) {
+            const prev = run[run.length - 1];
+            if (prev && it.x0 - prev.x1 > Math.max(28, it.fs * 2.4)) {
+              pushRun(run, l.base, l.fs);
+              run = [];
+            }
+            run.push(it);
+          }
+          pushRun(run, l.base, l.fs);
         }
-        pushRun(run, l.base, l.fs);
+        outLines.sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
+        const filtered = outLines.filter(
+          (l) => isCaption(l.text) || (l.y0 <= vp.height * 0.93 && l.y1 >= vp.height * 0.06)
+        );
+        const coreLines = filtered.length ? filtered : outLines;
+        const xs0 = coreLines.length
+          ? Math.min.apply(null, coreLines.map((l) => l.x0))
+          : vp.width * 0.05;
+        const xs1 = coreLines.length
+          ? Math.max.apply(null, coreLines.map((l) => l.x1))
+          : vp.width * 0.95;
+        const ys0 = coreLines.length
+          ? Math.min.apply(null, coreLines.map((l) => l.y0))
+          : vp.height * 0.05;
+        const ys1 = coreLines.length
+          ? Math.max.apply(null, coreLines.map((l) => l.y1))
+          : vp.height * 0.95;
+        data = {
+          pageIndex,
+          width: vp.width,
+          height: vp.height,
+          lines: coreLines,
+          contentX0: xs0,
+          contentX1: xs1,
+          contentY0: ys0,
+          contentY1: ys1,
+        };
       }
-      outLines.sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
-      const filtered = outLines.filter(
-        (l) => isCaption(l.text) || (l.y0 <= vp.height * 0.93 && l.y1 >= vp.height * 0.06)
-      );
-      const coreLines = filtered.length ? filtered : outLines;
-      const xs0 = coreLines.length
-        ? Math.min.apply(null, coreLines.map((l) => l.x0))
-        : vp.width * 0.05;
-      const xs1 = coreLines.length
-        ? Math.max.apply(null, coreLines.map((l) => l.x1))
-        : vp.width * 0.95;
-      const ys0 = coreLines.length
-        ? Math.min.apply(null, coreLines.map((l) => l.y0))
-        : vp.height * 0.05;
-      const ys1 = coreLines.length
-        ? Math.max.apply(null, coreLines.map((l) => l.y1))
-        : vp.height * 0.95;
-      const data = {
-        pageIndex,
-        width: vp.width,
-        height: vp.height,
-        lines: coreLines,
-        contentX0: xs0,
-        contentX1: xs1,
-        contentY0: ys0,
-        contentY1: ys1,
-      };
-      lruSet(this.pageCache, pageIndex, data, MAX_PAGE_CACHE);
+      lruSet(this.pageCache, pageIndex, data, this.maxPageCache);
       return data;
     }
 
@@ -458,27 +509,32 @@
           const datas = await Promise.all(
             Array.from({ length: n }, (_, i) => this.analyze(i).catch(() => null))
           );
-          const counts = new Map();
-          for (const p of datas) {
-            if (!p) continue;
-            for (const l of p.lines) {
-              const col = this.column(p, l.x0);
-              const colW = col.x1 - col.x0;
-              if (l.x1 - l.x0 < colW * 0.6) continue;
-              if (l.fs < 6.5) continue;
-              const k = Math.round(l.fs * 2) / 2;
-              counts.set(k, (counts.get(k) || 0) + 1);
+          const sc = getScanner();
+          if (sc && typeof sc.estimateBodyFont === "function") {
+            this._bodyFs = sc.estimateBodyFont(datas);
+          } else {
+            const counts = new Map();
+            for (const p of datas) {
+              if (!p) continue;
+              for (const l of p.lines) {
+                const col = this.column(p, l.x0);
+                const colW = col.x1 - col.x0;
+                if (l.x1 - l.x0 < colW * 0.6) continue;
+                if (l.fs < 6.5) continue;
+                const k = Math.round(l.fs * 2) / 2;
+                counts.set(k, (counts.get(k) || 0) + 1);
+              }
             }
-          }
-          let best = 0;
-          let bestN = 0;
-          for (const [k, v] of counts) {
-            if (v > bestN) {
-              bestN = v;
-              best = k;
+            let best = 0;
+            let bestN = 0;
+            for (const [k, v] of counts) {
+              if (v > bestN) {
+                bestN = v;
+                best = k;
+              }
             }
+            this._bodyFs = best || 9;
           }
-          this._bodyFs = best || 9;
         } catch (e) {
           this._bodyFs = 9;
         }
@@ -489,6 +545,8 @@
     }
 
     column(page, x) {
+      const sc = getScanner();
+      if (sc && typeof sc.column === "function") return sc.column(page, x);
       const mid = page.width / 2;
       const fullW = page.contentX1 - page.contentX0;
       const minLineW = Math.max(80, fullW * 0.3);
@@ -529,6 +587,8 @@
     }
 
     bodyLike(page, l, col, bodyFs) {
+      const sc = getScanner();
+      if (sc && typeof sc.bodyLike === "function") return sc.bodyLike(page, l, col, bodyFs);
       const colW = col.x1 - col.x0;
       const w = l.x1 - l.x0;
       if (w < colW * 0.5) return false;
@@ -545,6 +605,8 @@
     }
 
     captionBlocks(page) {
+      const sc = getScanner();
+      if (sc && typeof sc.captionBlocks === "function") return sc.captionBlocks(page);
       if (!page._captionBlocks) {
         page._captionBlocks = page.lines
           .filter((l) => isCaption(l.text))
@@ -673,6 +735,8 @@
     }
 
     blockAround(page, point, line, bodyFs) {
+      const sc = getScanner();
+      if (sc && typeof sc.blockAround === "function") return sc.blockAround(page, point, line, bodyFs);
       const allCaps = this.captionBlocks(page);
       const clickedCap = allCaps.find(
         (c) =>
@@ -695,6 +759,8 @@
     }
 
     nearestCaption(page, block) {
+      const sc = getScanner();
+      if (sc && typeof sc.nearestCaption === "function") return sc.nearestCaption(page, block);
       const caps = this.captionBlocks(page);
       let best = null;
       let bestScore = Infinity;
@@ -743,7 +809,10 @@
     }
 
     makeCaption(page, line) {
+      const sc = getScanner();
+      if (sc && typeof sc.makeCaption === "function") return sc.makeCaption(page, line);
       const kind = captionKind(line.text);
+      const category = captionCategory(line.text);
       const fs = line.fs;
       const col = this.column(page, line.x0);
       const spanRight = Math.max(line.x1 + 24, col.x1 + 8);
@@ -776,7 +845,7 @@
         parts.push(l.text);
         usedLines.push(l);
         prev = l;
-        if (parts.length >= 10) break;
+        if (parts.length >= 45) break;
       }
 
       // two-column caption: pick up the other column within the same block (figures only)
@@ -799,7 +868,7 @@
         for (const l of other) {
           parts.push(l.text);
           usedLines.push(l);
-          if (parts.length >= 18) break;
+          if (parts.length >= 90) break;
         }
       }
 
@@ -809,6 +878,7 @@
 
       return {
         kind,
+        category,
         label: captionLabel(line.text),
         title,
         text,
@@ -822,6 +892,57 @@
         blockY0: Math.min.apply(null, usedLines.map((l) => l.y0)),
         blockY1: Math.max.apply(null, usedLines.map((l) => l.y1)),
       };
+    }
+
+    async scanAllFigures(seq) {
+      const doc = this.pdfDocument();
+      if (!doc || !doc.numPages) return [];
+      const bodyFs = await this.bodyFont();
+      const isCanceled = () => this._destroyed || (seq !== undefined && seq !== this._scanSeq);
+      const sc = getScanner();
+      if (sc && typeof sc.scanAllFigures === "function") {
+        return await sc.scanAllFigures({
+          numPages: doc.numPages,
+          getPageData: (idx) => this.analyze(idx),
+          bodyFs,
+          isCanceled,
+        });
+      }
+      // Built-in fallback when scanner.js is not loaded
+      const results = [];
+      for (let p = 0; p < doc.numPages; p++) {
+        if (isCanceled()) return [];
+        const page = await this.analyze(p);
+        if (page) {
+          const caps = this.captionBlocks(page);
+          for (const cap of caps) {
+            const probeX = (cap.blockX0 + cap.blockX1) / 2;
+            const primaryY = cap.kind === "table" ? cap.blockY0 - 16 : cap.blockY1 + 16;
+            const fallbackY = cap.kind === "table" ? cap.blockY1 + 16 : cap.blockY0 - 16;
+            let rect = this._computeBlock(page, probeX, primaryY, null, bodyFs, caps);
+            if (!rect || rect.y1 - rect.y0 < 45) {
+              const alt = this._computeBlock(page, probeX, fallbackY, null, bodyFs, caps);
+              if (alt && (!rect || alt.y1 - alt.y0 > rect.y1 - rect.y0)) rect = alt;
+            }
+            if (rect && rect.y1 - rect.y0 >= 36) {
+              const cat = cap.category || captionCategory(cap.text || cap.label);
+              results.push({
+                id: `${p}:${Math.round(rect.y0)}:${cap.label}`,
+                figPageIndex: p,
+                rect,
+                caption: cap,
+                label: cap.label,
+                kind: cap.kind,
+                category: cat,
+              });
+            }
+          }
+        }
+        if ((p + 1) % 4 === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+      return results;
     }
 
     /* ---------------- rendering ---------------- */
@@ -928,12 +1049,12 @@
         }
 
         if (!validCrop) {
-          lruSet(this.renderCache, key, null, MAX_RENDER_CACHE);
+          lruSet(this.renderCache, key, null, this.maxRenderCache);
           return null;
         }
 
         const url = trimmed.toDataURL("image/png");
-        lruSet(this.renderCache, key, url, MAX_RENDER_CACHE);
+        lruSet(this.renderCache, key, url, this.maxRenderCache);
         return url;
       } finally {
         for (const c of tempCanvases) {
@@ -941,6 +1062,143 @@
           c.height = 0;
         }
       }
+    }
+
+    /* ---------------- lazy render queue (concurrency = 1) ---------------- */
+
+    clearRenderQueue() {
+      if (this._observer) {
+        try {
+          this._observer.disconnect();
+        } catch (e) {}
+        this._observer = null;
+      }
+      this._renderQueue.length = 0;
+      this._renderQueueSet.clear();
+    }
+
+    setupLazyRender(feedEl, entries) {
+      this.clearRenderQueue();
+      this._cardEntries.clear();
+      if (!entries || !entries.length) return;
+      for (const entry of entries) {
+        if (entry && entry.item && entry.item.id) {
+          this._cardEntries.set(entry.item.id, entry);
+        }
+      }
+      if (typeof window.IntersectionObserver === "function") {
+        this._observer = new window.IntersectionObserver(
+          (ioEntries) => {
+            for (const ioEntry of ioEntries) {
+              if (!ioEntry.isIntersecting) continue;
+              const target = ioEntry.target;
+              const id = target && target.dataset && target.dataset.fpId;
+              const entry = id ? this._cardEntries.get(id) : null;
+              if (entry) {
+                if (this._observer && typeof this._observer.unobserve === "function") {
+                  try {
+                    this._observer.unobserve(target);
+                  } catch (e) {}
+                }
+                this.enqueueRender(entry);
+              }
+            }
+          },
+          { root: feedEl || null, rootMargin: "450px 0px" }
+        );
+        for (const entry of entries) {
+          if (entry && entry.cardEl && !entry.rendered) {
+            this._observer.observe(entry.cardEl);
+          }
+        }
+      } else {
+        // Push in reverse order so top-to-bottom renders first when popping LIFO
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const entry = entries[i];
+          if (!entry || entry.rendered || !entry.item) continue;
+          const id = entry.item.id;
+          if (id) this._renderQueueSet.add(id);
+          this._renderQueue.push(entry);
+        }
+        this._drainRenderQueue();
+      }
+    }
+
+    enqueueRender(entry) {
+      if (!entry || entry.rendered || this._destroyed || !entry.item) return;
+      const id = entry.item.id;
+      if (id && this._renderQueueSet.has(id)) {
+        const idx = this._renderQueue.indexOf(entry);
+        if (idx !== -1) this._renderQueue.splice(idx, 1);
+      } else if (id) {
+        this._renderQueueSet.add(id);
+      }
+      this._renderQueue.push(entry);
+      this._drainRenderQueue();
+    }
+
+    async _drainRenderQueue() {
+      if (this._renderRunning) return;
+      this._renderRunning = true;
+      try {
+        while (this._renderQueue.length && !this._destroyed) {
+          const entry = this._renderQueue.pop();
+          if (!entry || !entry.item) continue;
+          if (entry.item.id) this._renderQueueSet.delete(entry.item.id);
+          if (entry.rendered) continue;
+          if (entry.scanSeq !== undefined && entry.scanSeq !== this._scanSeq) continue;
+
+          let url = null;
+          try {
+            url = await this.renderRegion(entry.item.figPageIndex, entry.item.rect);
+          } catch (e) {
+            log("lazy render error " + e);
+            url = null;
+          }
+          if (this._destroyed) break;
+          if (entry.scanSeq !== undefined && entry.scanSeq !== this._scanSeq) continue;
+
+          entry.rendered = true;
+          if (!url) {
+            entry.item._empty = true;
+            if (entry.cardEl) {
+              const cls = entry.cardEl.className || "";
+              if (!/\bfp-card-empty\b/.test(cls)) {
+                entry.cardEl.className = (cls + " fp-card-empty").trim();
+              }
+              entry.cardEl.style.display = "none";
+            }
+            if (typeof this._onCardEmpty === "function") {
+              this._onCardEmpty(entry);
+            }
+          } else {
+            entry.url = url;
+            if (entry.imgEl) {
+              entry.imgEl.src = url;
+              entry.imgEl.style.width = Math.round(this.zoom * 100) + "%";
+              entry.imgEl.style.display = "";
+            }
+            if (entry.placeholderEl) {
+              entry.placeholderEl.style.display = "none";
+            }
+          }
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      } finally {
+        this._renderRunning = false;
+      }
+    }
+
+    async openGallery() {
+      this.maxPageCache = Math.max(this.maxPageCache, 60);
+      this.maxRenderCache = Math.max(this.maxRenderCache, 24);
+      this.mode = "gallery";
+      const seq = ++this._scanSeq;
+      this.clearRenderQueue();
+      const items = await this.scanAllFigures(seq);
+      if (this._destroyed || seq !== this._scanSeq) return [];
+      this.galleryItems = items;
+      return items;
     }
 
     /* ---------------- pinning / panel ---------------- */
@@ -1136,6 +1394,7 @@
     }
 
     hide() {
+      this.clearRenderQueue();
       if (this.panel) {
         this.panel.remove();
         this.panel = null;
@@ -1246,6 +1505,7 @@
 
     destroy() {
       this._destroyed = true;
+      this.clearRenderQueue();
       this._ac.abort();
       if (this._instrumentTimer) clearInterval(this._instrumentTimer);
       this.hide();
