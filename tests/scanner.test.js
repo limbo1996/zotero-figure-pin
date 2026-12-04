@@ -356,3 +356,60 @@ test("Task 14.3: scanAllFigures supports cancellation via isCanceled() and yield
   assert.ok(calls < 12, `should stop early once canceled (called ${calls} times)`);
 });
 
+test("Regression (Fig. 2 cross-page): long caption spanning mid-to-bottom of text page skips prev text page margin and matches next-page full figure", async () => {
+  const S = loadScanner();
+  const vp = { width: 600, height: 800 };
+
+  // Page 0 (p.4 in Nature Immunology): pure two-column body text ending at y=220 with indented tail lines
+  const p0Items = [];
+  for (let y = 720; y >= 256; y -= 12) {
+    p0Items.push(makeTextItem("Left column justified body text paragraph line here.", 50, y, 230, 9.5));
+    p0Items.push(makeTextItem("Right column justified body text paragraph line here.", 320, y, 230, 9.5));
+  }
+  p0Items.push(makeTextItem("to drive cell-state transition.", 50, 242, 110, 9.5));
+  p0Items.push(makeTextItem("Inspection of the IRF4 locus revealed a gradual loss of chroma-", 68, 228, 212, 9.5));
+  p0Items.push(makeTextItem("tin accessibility at a proximal OCR located within intron 6", 50, 214, 226, 9.5));
+  const p0 = S.extractPageData(0, vp, { items: p0Items });
+
+  // Page 1 (p.5 in Nature Immunology): top half is two-column body text (y=480..720);
+  // lower 50%+ is a long 34-line two-column Fig. 2 caption (y=70..462 -> blockY1 > 0.55*800 AND blockY0 < 0.45*800!)
+  const p1Items = [];
+  for (let y = 720; y >= 480; y -= 12) {
+    p1Items.push(makeTextItem("Upper half left body text line on caption page.", 50, y, 230, 9.5));
+    p1Items.push(makeTextItem("Upper half right body text line on caption page.", 320, y, 230, 9.5));
+  }
+  for (let i = 0; i < 34; i++) {
+    const prefix = i === 0 ? "Fig. 2 | Single-cell multi-omic profiles of gene expression." : "Caption left continuation line " + i;
+    p1Items.push(makeTextItem(prefix, 50, 462 - i * 11.5, 225, 8));
+    p1Items.push(makeTextItem("Caption right continuation line " + i, 320, 462 - i * 11.5, 225, 8));
+  }
+  const p1 = S.extractPageData(1, vp, { items: p1Items });
+
+  // Page 2 (p.6 in Nature Immunology): full-page figure a-f with small plot labels and NO caption of its own
+  const p2 = S.extractPageData(2, vp, {
+    items: [
+      makeTextItem("a", 55, 710, 8, 10),
+      makeTextItem("UMAP1", 90, 560, 32, 6.5),
+      makeTextItem("FOXP3", 140, 280, 28, 6.5),
+      makeTextItem("Stable Treg", 350, 120, 45, 7),
+    ],
+  });
+
+  const pages = [p0, p1, p2];
+  const results = await S.scanAllFigures({
+    numPages: 3,
+    getPageData: async (i) => pages[i],
+    bodyFs: 9.5,
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0].label, "Fig. 2");
+  assert.equal(
+    results[0].figPageIndex,
+    2,
+    "Fig. 2 must match full-page figure on next page (page 2), NOT bottom margin/prose of previous text page (page 0)"
+  );
+  assert.ok(results[0].rect.y1 - results[0].rect.y0 > 500, "matched rect on page 2 must be the full-page figure");
+});
+
+

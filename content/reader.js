@@ -1405,7 +1405,10 @@
         labelEl.textContent = item.label || "Figure";
         const pageEl = this.doc.createElement("span");
         pageEl.className = "fp-card-page";
-        pageEl.textContent = "p." + (item.figPageIndex + 1);
+        const samePage = !item.caption || item.caption.pageIndex === item.figPageIndex;
+        pageEl.textContent = samePage
+          ? "p." + (item.figPageIndex + 1)
+          : "p." + (item.figPageIndex + 1) + " · 图注 p." + (item.caption.pageIndex + 1);
         const spacer = this.doc.createElement("span");
         spacer.className = "fp-spacer";
         const jumpBtn = this.doc.createElement("button");

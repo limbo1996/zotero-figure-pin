@@ -252,7 +252,8 @@
     if (Math.abs(l.fs - bodyFs) > Math.max(0.9, bodyFs * 0.16)) return false;
     const leftAligned = Math.abs(l.x0 - col.x0) <= 14;
     const rightFull = Math.abs(l.x1 - col.x1) <= 14;
-    if (!leftAligned) return false;
+    const indentedFirst = l.x0 > col.x0 && l.x0 - col.x0 <= 28 && rightFull && w >= colW * 0.7;
+    if (!leftAligned && !indentedFirst) return false;
     if (!rightFull && w < colW * 0.8) return false;
     return true;
   }
@@ -262,6 +263,7 @@
     for (const p of pages || []) {
       if (!p || !p.lines) continue;
       for (const l of p.lines) {
+        if (isCaption(l.text)) continue;
         const col = column(p, l.x0);
         const colW = col.x1 - col.x0;
         if (l.x1 - l.x0 < colW * 0.6) continue;
@@ -399,7 +401,7 @@
     );
     if (bodyInCol.length < 6) {
       let top = page.height * 0.925;
-      let bottom = page.height * 0.05;
+      let bottom = page.height * 0.065;
       for (const cap of allCaps) {
         if (cap.blockY1 <= probeY + 1) bottom = Math.max(bottom, cap.blockY1 + 2);
         else if (cap.blockY0 >= probeY - 1) top = Math.min(top, cap.blockY0 - 2);
@@ -425,7 +427,7 @@
     const below = body.filter((l) => l.y1 <= probeY);
 
     let top = above.length ? Math.min.apply(null, above.map((l) => l.y0)) - 1 : page.height * 0.925;
-    let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.05;
+    let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.065;
 
     const colCaps = allCaps.filter((c) => overlapWidth(c.blockX0, c.blockX1, col.x0, col.x1) > 8);
     for (const cap of colCaps) {
@@ -459,7 +461,7 @@
         : page.height * 0.925;
       let otherBottom = otherBelow.length
         ? Math.max.apply(null, otherBelow.map((l) => l.y1)) + 1
-        : page.height * 0.05;
+        : page.height * 0.065;
 
       const otherCaps = allCaps.filter(
         (c) => overlapWidth(c.blockX0, c.blockX1, otherCol.x0, otherCol.x1) > 8
@@ -547,8 +549,53 @@
   /* full-document async figure discovery                                */
   /* ------------------------------------------------------------------ */
 
-  function isValidRect(rect) {
-    return !!(rect && rect.y1 - rect.y0 >= 45 && rect.x1 - rect.x0 >= 40);
+  function isPlausibleFigureRect(page, rect, bodyFs, allCaps, minHeight = 45) {
+    if (!rect || rect.y1 - rect.y0 < minHeight || rect.x1 - rect.x0 < 40) return false;
+    const rh = rect.y1 - rect.y0;
+    const inCap = (l) =>
+      allCaps.some(
+        (c) =>
+          l.y1 <= c.blockY1 + 1 &&
+          l.y0 >= c.blockY0 - 1 &&
+          overlapWidth(l.x0, l.x1, c.blockX0, c.blockX1) > 4
+      );
+    let proseLines = 0;
+    let proseVertical = 0;
+    for (const l of page.lines) {
+      if (l.y0 < rect.y0 - 2 || l.y1 > rect.y1 + 2) continue;
+      if (overlapWidth(l.x0, l.x1, rect.x0, rect.x1) < 20) continue;
+      if (inCap(l) || isCaption(l.text)) continue;
+      if (Math.abs(l.fs - bodyFs) > Math.max(1.0, bodyFs * 0.18)) continue;
+      const col = column(page, l.x0);
+      const colW = Math.max(60, col.x1 - col.x0);
+      if (l.x1 - l.x0 < colW * 0.42) continue;
+      const hasTableCellSibling = page.lines.some(
+        (o) => o !== l && Math.abs(o.base - l.base) <= 2.5 && overlapWidth(o.x0, o.x1, col.x0, col.x1) > 8
+      );
+      if (hasTableCellSibling) continue;
+      proseLines++;
+      proseVertical += l.y1 - l.y0;
+    }
+    if (proseLines >= 3 && rh < 130) return false;
+    if (proseLines >= 2 && proseVertical / rh >= 0.42) return false;
+    return true;
+  }
+
+  function countPageBodyLines(page, bodyFs, allCaps) {
+    const inCap = (l) =>
+      allCaps.some(
+        (c) =>
+          l.y1 <= c.blockY1 + 1 &&
+          l.y0 >= c.blockY0 - 1 &&
+          overlapWidth(l.x0, l.x1, c.blockX0, c.blockX1) > 4
+      );
+    let n = 0;
+    for (const l of page.lines) {
+      if (inCap(l) || isCaption(l.text)) continue;
+      const col = column(page, l.x0);
+      if (bodyLike(page, l, col, bodyFs)) n++;
+    }
+    return n;
   }
 
   function rectOverlapRatio(a, b) {
@@ -611,6 +658,11 @@
       const adjPage = await fetchPage(adjIdx);
       if (!adjPage) return null;
       const adjCaps = captionBlocks(adjPage);
+      const adjBodyCount = countPageBodyLines(adjPage, resolvedBodyFs, adjCaps);
+      const isFigurePage = adjBodyCount < 6;
+      // On a text-heavy adjacent page, only accept substantial uncaptioned figure regions (>= 28% page height),
+      // never small bottom/top page margins!
+      const minH = isFigurePage ? 45 : adjPage.height * 0.28;
       const probeX = adjPage.width / 2;
       for (const ratio of yRatios) {
         const cand = computeBlock(
@@ -621,10 +673,14 @@
           resolvedBodyFs,
           adjCaps
         );
-        if (!isValidRect(cand)) continue;
+        if (!isPlausibleFigureRect(adjPage, cand, resolvedBodyFs, adjCaps, minH)) continue;
         if (isAlreadyClaimed(adjIdx, cand)) continue;
         if (nearestCaption(adjPage, cand)) continue;
-        return { figPageIndex: adjIdx, rect: cand };
+        return {
+          figPageIndex: adjIdx,
+          rect: cand,
+          score: (isFigurePage && adjCaps.length === 0 ? 10000 : 0) + (cand.y1 - cand.y0),
+        };
       }
       return null;
     };
@@ -655,24 +711,31 @@
 
         let figPageIndex = p;
         let rect = computeBlock(page, probeX, primaryY, null, resolvedBodyFs, allCaps);
-        if (!isValidRect(rect)) {
+        if (!isPlausibleFigureRect(page, rect, resolvedBodyFs, allCaps, 45)) {
           rect = computeBlock(page, probeX, fallbackY, null, resolvedBodyFs, allCaps);
         }
+        if (!isPlausibleFigureRect(page, rect, resolvedBodyFs, allCaps, 45)) {
+          rect = null;
+        }
 
-        if (!isValidRect(rect)) {
-          let cross = null;
-          if (cap.blockY1 > page.height * 0.55 && p > 0) {
-            cross = await probeAdjacentPage(p - 1, [0.2, 0.5]);
-          } else if (cap.blockY0 < page.height * 0.45 && p + 1 < numPages) {
-            cross = await probeAdjacentPage(p + 1, [0.8, 0.5]);
+        if (!rect) {
+          const candidates = [];
+          if (cap.blockY1 > page.height * 0.48 && p > 0) {
+            const prevCross = await probeAdjacentPage(p - 1, [0.5, 0.25]);
+            if (prevCross) candidates.push(prevCross);
           }
-          if (cross) {
-            figPageIndex = cross.figPageIndex;
-            rect = cross.rect;
+          if (cap.blockY0 < page.height * 0.48 && p + 1 < numPages) {
+            const nextCross = await probeAdjacentPage(p + 1, [0.75, 0.5]);
+            if (nextCross) candidates.push(nextCross);
+          }
+          if (candidates.length) {
+            candidates.sort((a, b) => b.score - a.score);
+            figPageIndex = candidates[0].figPageIndex;
+            rect = candidates[0].rect;
           }
         }
 
-        if (!isValidRect(rect)) continue;
+        if (!rect) continue;
 
         markClaimed(figPageIndex, rect);
         results.push({
