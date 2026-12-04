@@ -1,6 +1,6 @@
 # Figure Pin — Zotero 图表对照阅读插件
 
-> 版本：0.3.0　｜　目标平台：Zotero 7 / 8 / 9 / 10（本机验证于 Zotero 10.0.9 / macOS）
+> 版本：0.3.1　｜　目标平台：Zotero 7 / 8 / 9 / 10（本机验证于 Zotero 10.0.9 / macOS）
 > 源码目录：`/Users/limbo/Project/MyAgent/zotero-figure-pin`
 
 ---

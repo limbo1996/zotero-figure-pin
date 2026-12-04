@@ -636,8 +636,8 @@
           overlapWidth(l.x0, l.x1, col.x0, col.x1) >= (l.x1 - l.x0) * 0.5
       );
       if (bodyInCol.length < 6) {
-        let top = page.height * 0.96;
-        let bottom = page.height * 0.04;
+        let top = page.height * 0.925;
+        let bottom = page.height * 0.05;
         for (const cap of allCaps) {
           if (cap.blockY1 <= probeY + 1) bottom = Math.max(bottom, cap.blockY1 + 2);
           else if (cap.blockY0 >= probeY - 1) top = Math.min(top, cap.blockY0 - 2);
@@ -662,8 +662,8 @@
       const above = body.filter((l) => l.y0 >= probeY);
       const below = body.filter((l) => l.y1 <= probeY);
 
-      let top = above.length ? Math.min.apply(null, above.map((l) => l.y0)) - 1 : page.height * 0.96;
-      let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.04;
+      let top = above.length ? Math.min.apply(null, above.map((l) => l.y0)) - 1 : page.height * 0.925;
+      let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.05;
 
       const colCaps = allCaps.filter((c) => overlapWidth(c.blockX0, c.blockX1, col.x0, col.x1) > 8);
       for (const cap of colCaps) {
@@ -694,10 +694,10 @@
         const otherBelow = otherBody.filter((l) => l.y1 <= probeY);
         let otherTop = otherAbove.length
           ? Math.min.apply(null, otherAbove.map((l) => l.y0)) - 1
-          : page.height * 0.96;
+          : page.height * 0.925;
         let otherBottom = otherBelow.length
           ? Math.max.apply(null, otherBelow.map((l) => l.y1)) + 1
-          : page.height * 0.04;
+          : page.height * 0.05;
 
         const otherCaps = allCaps.filter(
           (c) => overlapWidth(c.blockX0, c.blockX1, otherCol.x0, otherCol.x1) > 8
@@ -1090,19 +1090,35 @@
       if (typeof window.IntersectionObserver === "function") {
         this._observer = new window.IntersectionObserver(
           (ioEntries) => {
+            const batch = [];
             for (const ioEntry of ioEntries) {
               if (!ioEntry.isIntersecting) continue;
               const target = ioEntry.target;
               const id = target && target.dataset && target.dataset.fpId;
               const entry = id ? this._cardEntries.get(id) : null;
-              if (entry) {
+              if (entry && !entry.rendered) {
                 if (this._observer && typeof this._observer.unobserve === "function") {
                   try {
                     this._observer.unobserve(target);
                   } catch (e) {}
                 }
-                this.enqueueRender(entry);
+                batch.push(entry);
               }
+            }
+            // Push batch in reverse so LIFO queue renders visible cards top-to-bottom
+            for (let i = batch.length - 1; i >= 0; i--) {
+              const entry = batch[i];
+              const id = entry.item && entry.item.id;
+              if (id && this._renderQueueSet.has(id)) {
+                const idx = this._renderQueue.indexOf(entry);
+                if (idx !== -1) this._renderQueue.splice(idx, 1);
+              } else if (id) {
+                this._renderQueueSet.add(id);
+              }
+              this._renderQueue.push(entry);
+            }
+            if (batch.length) {
+              this._drainRenderQueue();
             }
           },
           { root: feedEl || null, rootMargin: "450px 0px" }
@@ -1403,6 +1419,12 @@
         imgWrap.className = "fp-card-img-wrap";
         const placeholderEl = this.doc.createElement("div");
         placeholderEl.className = "fp-card-placeholder";
+        if (item.rect) {
+          const rw = Math.max(1, item.rect.x1 - item.rect.x0);
+          const rh = Math.max(1, item.rect.y1 - item.rect.y0);
+          placeholderEl.style.minHeight =
+            Math.max(120, Math.min(520, Math.round(320 * (rh / rw)))) + "px";
+        }
         placeholderEl.textContent = "正在加载…";
         const imgEl = this.doc.createElement("img");
         imgEl.className = "fp-card-img";
@@ -1851,24 +1873,25 @@
   color:var(--fill-secondary,#555);border-radius:12px;padding:2px 9px;font-size:11.5px;cursor:pointer;}
 .figurepin-panel .fp-filter-btn:hover{background:var(--fill-quinary,rgba(0,0,0,.06));}
 .figurepin-panel .fp-filter-btn.fp-filter-active{background:var(--accent-blue,#2563eb);color:#fff;border-color:transparent;}
-.figurepin-panel .fp-chips{display:flex;align-items:center;gap:5px;padding:6px 8px;flex:none;overflow-x:auto;
+.figurepin-panel .fp-chips{display:flex;align-items:center;gap:5px;padding:6px 8px;flex:none;overflow-x:auto;scrollbar-width:thin;
   border-bottom:1px solid var(--material-panedivider,rgba(0,0,0,.08));white-space:nowrap;}
 .figurepin-panel .fp-chip{border:0;background:var(--fill-quinary,rgba(0,0,0,.06));color:var(--fill-primary,#222);
   border-radius:10px;padding:2px 8px;font-size:11px;cursor:pointer;flex:none;}
 .figurepin-panel .fp-chip:hover{background:var(--accent-blue,#2563eb);color:#fff;}
-.figurepin-panel .fp-feed{flex:1;overflow:auto;padding:10px;background:var(--material-background,#f5f5f5);display:flex;flex-direction:column;gap:10px;}
+.figurepin-panel .fp-feed{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:12px;background:var(--material-background,#f5f5f5);display:block;}
 .figurepin-panel .fp-empty{padding:28px 16px;text-align:center;color:var(--fill-tertiary,#888);font-size:12.5px;line-height:1.6;}
-.figurepin-panel .fp-card{background:var(--material-background,#fff);border:1px solid var(--material-panedivider,rgba(0,0,0,.1));
-  border-radius:6px;overflow:hidden;transition:box-shadow .18s ease,border-color .18s ease;}
+.figurepin-panel .fp-card{display:block;flex:none;margin:0 0 16px 0;background:var(--material-background,#fff);border:1px solid var(--material-panedivider,rgba(0,0,0,.12));
+  border-radius:6px;transition:box-shadow .18s ease,border-color .18s ease;}
+.figurepin-panel .fp-card:last-child{margin-bottom:0;}
 .figurepin-panel .fp-card.fp-card-active{border-color:var(--accent-blue,#2563eb);box-shadow:0 0 0 2px rgba(37,99,235,.22);}
-.figurepin-panel .fp-card-head{display:flex;align-items:center;gap:6px;padding:6px 8px;font-size:12px;
+.figurepin-panel .fp-card-head{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:12px;
   border-bottom:1px solid var(--material-panedivider,rgba(0,0,0,.08));}
 .figurepin-panel .fp-card-label{font-weight:600;color:var(--fill-primary,#222);}
 .figurepin-panel .fp-card-page{color:var(--fill-tertiary,#888);font-size:11px;}
-.figurepin-panel .fp-card-img-wrap{overflow:auto;padding:8px;background:var(--material-background,#fafafa);cursor:zoom-in;}
-.figurepin-panel .fp-card-placeholder{min-height:90px;display:flex;align-items:center;justify-content:center;
+.figurepin-panel .fp-card-img-wrap{overflow-x:auto;overflow-y:visible;padding:10px;background:var(--material-background,#fff);cursor:zoom-in;box-sizing:border-box;}
+.figurepin-panel .fp-card-placeholder{min-height:120px;display:flex;align-items:center;justify-content:center;
   color:var(--fill-tertiary,#999);font-size:11.5px;}
-.figurepin-panel .fp-card-img{display:block;margin:0 auto;max-width:none;height:auto;background:#fff;border-radius:3px;}
+.figurepin-panel .fp-card-img{display:block;margin:0 auto;width:100%;max-width:none;height:auto;background:#fff;border-radius:3px;}
 .figurepin-panel .fp-card-cap{padding:8px 10px;font-size:12px;line-height:1.55;color:var(--fill-primary,#222);white-space:pre-wrap;
   border-top:1px solid var(--material-panedivider,rgba(0,0,0,.08));}
 .figurepin-panel .fp-canvas-wrap{flex:1;overflow:auto;background:var(--material-background,#f5f5f5);padding:10px;}

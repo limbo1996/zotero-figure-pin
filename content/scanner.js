@@ -398,8 +398,8 @@
         overlapWidth(l.x0, l.x1, col.x0, col.x1) >= (l.x1 - l.x0) * 0.5
     );
     if (bodyInCol.length < 6) {
-      let top = page.height * 0.96;
-      let bottom = page.height * 0.04;
+      let top = page.height * 0.925;
+      let bottom = page.height * 0.05;
       for (const cap of allCaps) {
         if (cap.blockY1 <= probeY + 1) bottom = Math.max(bottom, cap.blockY1 + 2);
         else if (cap.blockY0 >= probeY - 1) top = Math.min(top, cap.blockY0 - 2);
@@ -424,8 +424,8 @@
     const above = body.filter((l) => l.y0 >= probeY);
     const below = body.filter((l) => l.y1 <= probeY);
 
-    let top = above.length ? Math.min.apply(null, above.map((l) => l.y0)) - 1 : page.height * 0.96;
-    let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.04;
+    let top = above.length ? Math.min.apply(null, above.map((l) => l.y0)) - 1 : page.height * 0.925;
+    let bottom = below.length ? Math.max.apply(null, below.map((l) => l.y1)) + 1 : page.height * 0.05;
 
     const colCaps = allCaps.filter((c) => overlapWidth(c.blockX0, c.blockX1, col.x0, col.x1) > 8);
     for (const cap of colCaps) {
@@ -456,10 +456,10 @@
       const otherBelow = otherBody.filter((l) => l.y1 <= probeY);
       let otherTop = otherAbove.length
         ? Math.min.apply(null, otherAbove.map((l) => l.y0)) - 1
-        : page.height * 0.96;
+        : page.height * 0.925;
       let otherBottom = otherBelow.length
         ? Math.max.apply(null, otherBelow.map((l) => l.y1)) + 1
-        : page.height * 0.04;
+        : page.height * 0.05;
 
       const otherCaps = allCaps.filter(
         (c) => overlapWidth(c.blockX0, c.blockX1, otherCol.x0, otherCol.x1) > 8

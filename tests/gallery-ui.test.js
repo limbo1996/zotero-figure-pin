@@ -495,24 +495,24 @@ test("Task 15: single-concurrency LIFO render queue, IntersectionObserver wiring
   assert.equal(maxConcurrent, 1, "concurrency must stay strictly 1");
   assert.deepEqual(startedOrder, [0], "queued items must wait until active render completes");
 
-  // Resolve card 0 with valid image -> yields via setTimeout(0) -> starts card 2 (LIFO)
+  // Resolve card 0 with valid image -> yields via setTimeout(0) -> renders batch [1, 2] top-to-bottom (1 then 2)
   resolvers.get(0)("data:image/png;base64,CARD0");
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(entries[0].imgEl.src, "data:image/png;base64,CARD0");
-  assert.deepEqual(startedOrder, [0, 2], "LIFO must prioritize newest visible card (2 before 1)");
+  assert.deepEqual(startedOrder, [0, 1], "batch of visible cards must render top-to-bottom (1 before 2)");
   assert.equal(maxConcurrent, 1);
+
+  // Resolve card 1 -> starts card 2
+  resolvers.get(1)("data:image/png;base64,CARD1");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(entries[1].imgEl.src, "data:image/png;base64,CARD1");
+  assert.deepEqual(startedOrder, [0, 1, 2]);
 
   // Resolve card 2 with null (blank crop) -> card 2 gets .fp-card-empty and display:none
   resolvers.get(2)(null);
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(entries[2].cardEl.className.includes("fp-card-empty"), "blank crop must add .fp-card-empty");
   assert.equal(entries[2].cardEl.style.display, "none", "blank crop card must be hidden");
-  assert.deepEqual(startedOrder, [0, 2, 1], "remaining card 1 should start after card 2");
-
-  // Resolve card 1
-  resolvers.get(1)("data:image/png;base64,CARD1");
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(entries[1].imgEl.src, "data:image/png;base64,CARD1");
   assert.equal(maxConcurrent, 1);
 
   // destroy() must disconnect observer and clear queue
@@ -757,3 +757,54 @@ test("Task 16: gallery-mode pin() syncs matching figures (auto-resetting filter)
   assert.equal(fp.mode, "gallery");
   assert.equal(feed.scrollTop, 260);
 });
+
+test("Regression: gallery cards never flex-squish vertically and top figure bound excludes running header rule", async () => {
+  const scannerCode = fs.readFileSync(path.join(ROOT, "content/scanner.js"), "utf8");
+  const scannerCtx = {};
+  vm.runInNewContext(scannerCode, scannerCtx, { filename: "content/scanner.js" });
+
+  const pdfDocument = {
+    numPages: 1,
+    async getPage() {
+      return {
+        getViewport: ({ scale }) => ({ width: 600 * scale, height: 800 * scale }),
+        async getTextContent() {
+          return {
+            items: [
+              // Figure caption at bottom of page (full-page figure above)
+              { str: "Fig. 1 | Full-page figure with running header rule at y=755.", width: 420, height: 8.5, transform: [8.5, 0, 0, 8.5, 50, 120] },
+            ],
+          };
+        },
+      };
+    },
+  };
+
+  const rEnv = createReaderEnv({ pdfDocument, scanner: scannerCtx.__figurePinScanner });
+  await new Promise((r) => setImmediate(r));
+  const fp = rEnv.win.__figurePin;
+
+  // 1) CSS must NOT put .fp-card inside a flex-direction:column .fp-feed with overflow:hidden (which squishes all cards to ~40px)
+  const css = rEnv.doc.getElementById("figurepin-style").textContent;
+  const feedRule = (css.match(/\.figurepin-panel \.fp-feed\{[^}]+\}/) || [""])[0];
+  const cardRule = (css.match(/\.figurepin-panel \.fp-card\{[^}]+\}/) || [""])[0];
+  assert.equal(
+    feedRule.includes("flex-direction:column"),
+    false,
+    ".fp-feed must use block flow instead of flex-direction:column so cards never shrink vertically"
+  );
+  assert.equal(
+    cardRule.includes("overflow:hidden"),
+    false,
+    ".fp-card must not clip vertical height with overflow:hidden"
+  );
+
+  // 2) Unbound top edge of a top-of-page figure must stay <= 0.925 * height (740) to exclude journal header rules at ~0.94-0.955 * height
+  const items = await fp.openGallery();
+  assert.equal(items.length, 1);
+  assert.ok(
+    items[0].rect.y1 <= 800 * 0.925 + 0.1,
+    `unbound figure top (${items[0].rect.y1}) must stay <= 740 to exclude running header horizontal rule`
+  );
+});
+
