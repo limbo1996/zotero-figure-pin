@@ -36,8 +36,8 @@ Zotero 7–10 PDF 图表对照阅读插件。读论文时把图和图注钉在�
 
 ## 安装
 
-1. 获取构建好的 `figure-pin.xpi`（或按下方步骤从源码打包）。
-2. 打开 Zotero，依次进入 **工具 → 插件**，点击右上角齿轮图标，选择 **Install Plugin From File…**，选中 `figure-pin.xpi`。
+1. 从 [GitHub Releases](https://github.com/limbo1996/zotero-figure-pin/releases/latest) 下载最新的 [**`figure-pin.xpi`**](https://github.com/limbo1996/zotero-figure-pin/releases/latest/download/figure-pin.xpi)（或按下方步骤从源码打包）。
+2. 打开 Zotero，依次进入 **工具 → 插件**，点击右上角齿轮图标，选择 **Install Plugin From File…**，选中下载好的 `figure-pin.xpi`。
 
 > **macOS 提示**：部分系统版本的文件选择器里 `.xpi` 可能呈灰色不可选。此时可在选择窗口按 `⌘⇧G` 直接粘贴文件路径，或将 `.xpi` 复制一份改名为 `.zip` 后安装。
 
