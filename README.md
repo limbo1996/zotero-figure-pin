@@ -1,5 +1,7 @@
 # Figure Pin
 
+[![Zotero Plugins grade](https://zoteroplugins.org/badge/zotero-figure-pin.svg)](https://zoteroplugins.org/p/zotero-figure-pin)
+
 Zotero 7–10 PDF 图表对照阅读插件。读论文时把图和图注钉在右侧常驻面板，左侧正文照常滚动，省去在正文和跨页图表之间来回翻页。
 
 兼容 **Zotero 7 / 8 / 9 / 10**（仅支持内置 PDF 阅读器）。
